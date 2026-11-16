@@ -66,3 +66,22 @@ When a reply carries options (`turns.options`, `[{label, text}]`), the gateway m
 #### Scenario: Platforms Without Buttons
 - **WHEN** the platform has no button support (iMessage) or options are absent/invalid
 - **THEN** the reply is delivered as plain text, unchanged.
+
+### Requirement: Group Chat Participation
+The gateway must treat each conversation space (DM or group) as a `chats` row and only let Cindy speak in groups when addressed.
+
+#### Scenario: New Group
+- **WHEN** Cindy sees a group for the first time (LINE `join` event or first Telegram group message)
+- **THEN** a `chats` row (`kind='group'`) is created and admins receive [✅ 啟用]／[🚫 不啟用] buttons
+- **AND** until enabled, the group is fully silent and nothing is recorded.
+
+#### Scenario: Ambient vs Addressed
+- **WHEN** an enabled group's message does not address Cindy (LINE `mention.isSelf`, Telegram `@bot`／text_mention／reply to Cindy, or text containing "Cindy")
+- **THEN** it is stored only in `chat_messages` (7-day retention) and no LLM call is made
+- **WHEN** it addresses Cindy
+- **THEN** it is enqueued with `chat_id`; turns assemble and serialize per chat; the reply is delivered to the group.
+
+#### Scenario: Guest in Group
+- **WHEN** an unbound account addresses Cindy in an enabled group
+- **THEN** Cindy responds as a guest (no tools, no long-term memory) and a `stranger_knocks` row with `seen_in_chat` notifies admins
+- **AND** accounts the admin ignored are not answered.

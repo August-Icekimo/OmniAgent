@@ -34,3 +34,13 @@ The system should maintain a high-level summary of the user's status and prefere
 - **WHEN** multiple interactions have occurred
 - **THEN** a lightweight summary index (stored in `home_context`) should be updated
 - **AND** injected into the persona's dynamic prompt
+
+### Requirement: Chat-scoped Memory Isolation
+#### Scenario: Group Memory Stays in the Group
+- **WHEN** a conversation happens in a group
+- **THEN** short-term history, long-term memory and memory index are read and written with that group's `chat_id` only
+- **AND** personal (DM) memory is never recalled in a group, and group memory is never recalled in a DM.
+
+#### Scenario: Guest Turns
+- **WHEN** the speaker is a guest
+- **THEN** long-term memory is neither recalled nor stored (group short-term history is still kept for context).
