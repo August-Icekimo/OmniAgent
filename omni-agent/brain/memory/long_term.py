@@ -82,10 +82,11 @@ class LongTermMemory:
                     return m['content']
             return ""
 
-    async def store(self, user_id: str, messages: List[dict]):
+    async def store(self, user_id: str, messages: List[dict], chat_id: str | None = None):
         """
         Extracts key info, generates embedding, and stores in `memory_embeddings`.
         Intended to be called asynchronously.
+        chat_id：群組記憶（只在該群組召回）；None＝個人／私訊記憶。
         """
         if not self.pool:
             return
@@ -104,16 +105,19 @@ class LongTermMemory:
 
             async with self.pool.acquire() as conn:
                 await conn.execute(
-                    "INSERT INTO memory_embeddings (user_id, content, embedding) VALUES ($1, $2, $3::vector)",
-                    user_id, summary, embedding_str
+                    "INSERT INTO memory_embeddings (user_id, content, embedding, chat_id) "
+                    "VALUES ($1, $2, $3::vector, $4)",
+                    user_id or None, summary, embedding_str, chat_id
                 )
             logger.info(f"Stored long-term memory for user {user_id}, dims={len(embedding)}")
         except Exception as e:
             logger.error(f"Failed to store long-term memory: {e}")
 
-    async def recall(self, user_id: str, query: str, limit: int = 3) -> List[str]:
+    async def recall(self, user_id: str, query: str, limit: int = 3, chat_id: str | None = None) -> List[str]:
         """
         Performs semantic search using pgvector.
+        隱私隔離（group-chat-participation）：chat_id 給定 → 只搜該群組記憶；
+        否則只搜此人的個人記憶（chat_id IS NULL），群組記憶不會進私訊。
         """
         if not self.pool:
             return []
@@ -128,15 +132,26 @@ class LongTermMemory:
             async with self.pool.acquire() as conn:
                 # Using cosine similarity operator <=>
                 # pgvector 0.8+ uses <=> for cosine distance
-                rows = await conn.fetch(
-                    """
-                    SELECT content FROM memory_embeddings
-                    WHERE user_id = $1 AND (embedding <=> $2::vector) < 0.8
-                    ORDER BY embedding <=> $2::vector ASC
-                    LIMIT $3
-                    """,
-                    user_id, embedding_str, limit
-                )
+                if chat_id:
+                    rows = await conn.fetch(
+                        """
+                        SELECT content FROM memory_embeddings
+                        WHERE chat_id = $1::uuid AND (embedding <=> $2::vector) < 0.8
+                        ORDER BY embedding <=> $2::vector ASC
+                        LIMIT $3
+                        """,
+                        chat_id, embedding_str, limit
+                    )
+                else:
+                    rows = await conn.fetch(
+                        """
+                        SELECT content FROM memory_embeddings
+                        WHERE user_id = $1 AND chat_id IS NULL AND (embedding <=> $2::vector) < 0.8
+                        ORDER BY embedding <=> $2::vector ASC
+                        LIMIT $3
+                        """,
+                        user_id, embedding_str, limit
+                    )
                 return [row['content'] for row in rows]
         except Exception as e:
             logger.error(f"Failed to recall long-term memory: {e}")

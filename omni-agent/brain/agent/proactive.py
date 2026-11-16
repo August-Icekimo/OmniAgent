@@ -177,6 +177,13 @@ async def workspace_cleanup_task(app):
                 await asyncio.sleep(60)
                 continue
                 
+            # 0. 群組旁聽脈絡保留 7 天（group-chat-participation）
+            try:
+                await app.state.db_pool.execute(
+                    "DELETE FROM chat_messages WHERE created_at < NOW() - INTERVAL '7 days'")
+            except Exception as e:
+                logger.warning(f"chat_messages cleanup failed: {e}")
+
             # 1. 找出超過 120 小時未存取的記錄
             rows = await app.state.db_pool.fetch(
                 "SELECT local_path FROM file_workspace_log WHERE last_accessed_at < NOW() - INTERVAL '120 hours'"
