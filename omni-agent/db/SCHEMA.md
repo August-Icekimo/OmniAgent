@@ -121,8 +121,19 @@ erDiagram
 | `platform` | text | | 來源平台 |
 | `external_id` | text | | 外部平台 ID |
 | `first_message` | text | | 第一條訊息內容 |
-| `notified_at` | timestamptz | | 管理員收到通知的時間 |
+| `notified_at` | timestamptz | | 管理員收到通知的時間（即時推播成功即寫；NULL 者由每日摘要補送） |
 | `created_at` | timestamptz | `now()` | 發生時間 |
+| `display_name` | text | | （013）平台顯示名稱（LINE displayName／TG first+last name） |
+| `profile` | jsonb | `'{}'` | （013）人類可辨識資訊：`username`、`picture_url`、`status_message`、`language` 等 |
+| `seen_in_chat` | text | | （013）在群組中敲門時的群組名 |
+| `message_count` | int | `1` | （013）累計敲門次數（同帳號 upsert 累加） |
+| `last_message` | text | | （013）最近一則訊息 |
+| `last_seen_at` | timestamptz | `now()` | （013）最近一次敲門 |
+| `resolution` | text | | （013）admin 處置：NULL＝待處理、`bound`、`ignored`（ignored 後完全安靜） |
+| `resolved_user_id` | uuid | | （013）綁定到的 `users.id` |
+| `resolved_at` | timestamptz | | （013）處置時間 |
+
+**索引**: `stranger_knocks_platform_external` UNIQUE `(platform, external_id)`（013，同帳號一列）。
 
 ### `line_pending_replies` — LINE 慢回應 postback 快取
 LLM 超過門檻未回覆時，gateway 送出「取得答案」按鈕並在此建立 `pending` 列；brain 回覆先快取（`ready`），待使用者點按 postback 以新 reply token 免費投遞（`delivered`）。失敗為 `error`。清理：`pending` 留 24h、其餘留 1h，由 forwarder 心跳順手刪除。
