@@ -1,6 +1,6 @@
 ---
 slug: group-chat-participation
-status: in-sprint
+status: in-progress
 domain: gateway
 size: L
 priority: P1
