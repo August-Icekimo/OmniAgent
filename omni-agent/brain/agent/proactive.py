@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 from datetime import datetime
@@ -58,16 +59,24 @@ async def send_stranger_summary(app):
         return
         
     rows = await app.state.db_pool.fetch(
-        "SELECT id, platform, external_id, first_message FROM stranger_knocks WHERE notified_at IS NULL"
+        # family-onboarding：即時推播成功者已寫 notified_at；這裡只補送推播失敗、且尚未處置者。
+        "SELECT id, platform, external_id, display_name, profile, message_count, first_message "
+        "FROM stranger_knocks WHERE notified_at IS NULL AND resolution IS NULL ORDER BY created_at"
     )
     if not rows:
         return
-    
-    # 格式化訊息
-    summary = "📢 **今日陌生人訪問摘要**\n\n"
+
+    # 格式化訊息（純文字：名稱可能含 Markdown 特殊字元）
+    summary = "📢 今日陌生帳號摘要（即時通知沒送到的）\n\n"
     ids_to_update = []
     for r in rows:
-        summary += f"- [{r['platform']}] {r['external_id']}: {r['first_message'][:50]}\n"
+        prof = r['profile']
+        prof = json.loads(prof) if isinstance(prof, str) else (prof or {})
+        name = r['display_name'] or "（未提供名稱）"
+        uname = f" @{prof['username']}" if prof.get('username') else ""
+        first = (r['first_message'] or "")[:50]
+        summary += (f"- [{r['platform']}] {name}{uname}（{r['message_count']} 次）"
+                    f"「{first}」 ID:{r['external_id']}\n")
         ids_to_update.append(r['id'])
     
     # 發送給所有 Admin
@@ -84,7 +93,7 @@ async def send_stranger_summary(app):
         for admin in admin_chats:
             await client.post(
                 f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                json={"chat_id": admin['chat_id'], "text": summary, "parse_mode": "Markdown"}
+                json={"chat_id": admin['chat_id'], "text": summary}
             )
             
     # 更新 notified_at

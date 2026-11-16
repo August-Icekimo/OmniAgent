@@ -520,6 +520,30 @@ def _empty_conv_result(reason: str, *, cancelled=False, multimodal_failed=False)
     }
 
 
+_ROLE_LABEL = {"admin": "管理員", "member": "家人", "guest": "訪客（未綁定）"}
+
+
+async def _lookup_speaker(pool, user_id: str) -> tuple[str | None, str]:
+    """回傳 (name, role)；查不到時保守當 member（不給 admin 工具）。"""
+    if not pool or not user_id:
+        return None, "member"
+    try:
+        row = await pool.fetchrow("SELECT name, role FROM users WHERE id = $1", uuid.UUID(user_id))
+    except Exception as e:
+        logger.warning(f"speaker lookup failed (user={user_id}): {e}")
+        return None, "member"
+    if not row:
+        return None, "member"
+    return row["name"], (row["role"] or "member")
+
+
+def _speaker_section(name: str | None, role: str) -> str:
+    if not name:
+        return ""
+    return (f"\n\n## 目前對話者\n你正在和「{name}」（{_ROLE_LABEL.get(role, role)}）私訊對話。"
+            "稱呼對方時用這個名字。\n")
+
+
 async def _execute_conversation(
     *,
     user_id: str,
@@ -552,6 +576,10 @@ async def _execute_conversation(
         system_prompt = "I am Cindy, a family AI assistant."
 
     provider_override, user_content = _extract_provider_override(user_content, router._clients)
+
+    # 目前對話者（family-onboarding）：名字注入 prompt、角色決定可用工具
+    speaker_name, speaker_role = await _lookup_speaker(pool, user_id)
+    system_prompt += _speaker_section(speaker_name, speaker_role)
 
     # 長期記憶召回
     if pool:
@@ -592,6 +620,7 @@ async def _execute_conversation(
 
     state = {
         "user_id": user_id,
+        "user_role": speaker_role,
         "source_message_id": source_message_id,
         "platform": platform,
         "messages": graph_messages,

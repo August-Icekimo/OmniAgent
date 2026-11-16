@@ -135,6 +135,22 @@ TOOL_SPECS: list[ToolSpec] = [
 # 名稱 → ToolSpec，方便查詢
 TOOL_SPECS_BY_NAME = {t.name: t for t in TOOL_SPECS}
 
+# family-onboarding：會動到主機／家中設備的工具只給 admin。
+ADMIN_ONLY_TOOLS = frozenset({"terminal", "wake_on_lan", "cockpit"})
+
+
+def tool_allowed(name: str, role: str | None) -> bool:
+    """role：admin／member／guest（未知一律當 member，保守）。guest 不給任何工具。"""
+    if role == "admin":
+        return True
+    if role == "guest":
+        return False
+    return name not in ADMIN_ONLY_TOOLS
+
+
+def tools_for_role(role: str | None) -> list:
+    return [t for t in TOOL_SPECS if tool_allowed(t.name, role)]
+
 
 def tool_needs_confirmation(name: str, args: dict) -> bool:
     """此 tool_call 是否需「執行前確認」。

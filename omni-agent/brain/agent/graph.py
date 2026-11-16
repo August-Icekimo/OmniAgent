@@ -7,7 +7,7 @@ from typing import Any, Dict, List, Optional, TypedDict
 from langgraph.graph import StateGraph, END
 
 from llm import Message, Role, ModelRouter, ToolCall
-from .tools import TOOL_SPECS, execute_tool, tool_needs_confirmation
+from .tools import execute_tool, tool_allowed, tool_needs_confirmation, tools_for_role
 from .confirm import CONFIRM_OPTIONS
 
 logger = logging.getLogger("brain.agent")
@@ -68,6 +68,8 @@ class PlannerTimer:
 class AgentState(TypedDict):
     """LangGraph 狀態結構。"""
     user_id: str
+    # 對話者角色（admin／member／guest）：決定可用工具（family-onboarding）
+    user_role: Optional[str]
     source_message_id: Optional[str]
     platform: str
     messages: List[Message]
@@ -303,7 +305,7 @@ async def agent_node(state: AgentState):
         state["messages"],
         system_prompt=system,
         provider=state.get("selected_provider"),
-        tools=TOOL_SPECS,
+        tools=tools_for_role(state.get("user_role")) or None,
         tool_choice="auto",
         temperature=TOOL_TEMPERATURE,
         caller="agent_node",
@@ -357,6 +359,15 @@ async def tools_node(state: AgentState):
 
     for tc in tool_calls:
         name, args = tc.name, (tc.arguments or {})
+
+        # --- 權限把關：模型就算呼叫了沒提供的工具，也在執行前擋下 ---
+        if not tool_allowed(name, state.get("user_role")):
+            logger.warning("tools_node DENIED tool %s for role=%s", name, state.get("user_role"))
+            messages.append(Message(
+                role=Role.TOOL, content=f"[{name}] 權限不足：這個工具只有管理員能用。請直接告訴使用者需要請管理員處理。",
+                tool_call_id=tc.id, name=name,
+            ))
+            continue
 
         # --- 安全把關：terminal 危險命令封鎖（沙箱已隔離；不再要求 admin 同意）---
         if name == "terminal":
