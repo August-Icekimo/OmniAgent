@@ -57,6 +57,38 @@ erDiagram
 
 ## 3. 對話與通訊 (Messaging & Conversations)
 
+### `chats` — 對話空間（014 新增）
+DM＝單人 chat、群組＝多人 chat。turn 序列化、投遞目標、群組記憶隔離皆以此為單位。
+
+| 欄位 | 類型 | 預設值 | 說明 |
+| :--- | :--- | :--- | :--- |
+| `id` | uuid | `gen_random_uuid()` | 主鍵 |
+| `platform` | text | | `line` / `telegram` |
+| `external_id` | text | | LINE userId／groupId／roomId；Telegram chat.id（投遞目標） |
+| `kind` | text | | `dm` / `group` |
+| `title` | text | | 群組名 |
+| `settings` | jsonb | `'{}'` | 群組：`{"enabled": true}` 經 admin 核准才回應；未啟用＝完全安靜、不記脈絡 |
+| `created_at` / `updated_at` | timestamptz | `now()` | |
+
+UNIQUE `(platform, external_id)`。
+
+### `chat_members` — 群組成員（014）
+`(chat_id, user_id)` 主鍵、`last_seen_at`；只記已綁定的家人（訪客不入表）。
+
+### `chat_messages` — 群組旁聽脈絡（014）
+已啟用群組中**沒點名 Cindy** 的訊息；只供同一群組的 prompt 使用，保留 7 天（brain workspace cleanup 迴圈清理）。
+
+| 欄位 | 類型 | 說明 |
+| :--- | :--- | :--- |
+| `id` | bigserial | 主鍵 |
+| `chat_id` | uuid | 所屬群組（CASCADE） |
+| `sender_user_id` | uuid | 發話者；NULL＝訪客 |
+| `sender_name` | text | 顯示用名字 |
+| `text` | text | 內容（≤500 字；非文字為 `[圖片]` 等佔位） |
+| `created_at` | timestamptz | |
+
+索引：`chat_messages_chat_created (chat_id, created_at DESC)`。
+
 ### `conversations` — 對話歷史
 | 欄位 | 類型 | 預設值 | 說明 |
 | :--- | :--- | :--- | :--- |
@@ -64,6 +96,7 @@ erDiagram
 | `user_id` | uuid | | 關聯至 `users.id` |
 | `platform` | text | | `line`, `telegram`, `bluebubbles` 等 |
 | `messages` | jsonb[] | `'{}'` | 包含對話內容、角色與 timestamp 的陣列 |
+| `chat_id` | uuid | | （014）所屬 chat；私訊歷史讀 `chat_id IS NULL` 或 dm，群組只讀該 chat |
 | `created_at` | timestamptz | `now()` | 建立時間 |
 | `updated_at` | timestamptz | `now()` | 更新時間 |
 
@@ -81,6 +114,7 @@ erDiagram
 | `locked_at` | timestamptz | | 被大腦取走處理的時間 |
 | `user_id` | uuid | | （009）從 payload 反正規化，供 per-user turn 收斂查詢/鎖定 |
 | `turn_id` | uuid | | （009）所屬 `turns.id`；被收斂進某個 turn 後填入 |
+| `chat_id` | uuid | | （014）所屬 chat，gateway 入列時直接寫入；turn 以此組裝。NULL 的 pending 訊息會被標 failed |
 
 **關鍵索引**: 
 - `message_queue_pending`: `(priority DESC, created_at)` WHERE status = 'pending'
@@ -92,7 +126,8 @@ erDiagram
 | 欄位 | 類型 | 預設值 | 說明 |
 | :--- | :--- | :--- | :--- |
 | `id` | uuid | `gen_random_uuid()` | 主鍵 |
-| `user_id` | uuid | | 所屬用戶 |
+| `user_id` | uuid | | turn 發起者（014 起可為 NULL＝群組訪客） |
+| `chat_id` | uuid | | （014）所屬 chat；投遞目標為 `chats.external_id` |
 | `platform` | text | | `line` / `telegram` |
 | `status` | text | `'assembling'` | `assembling`/`processing`/`done`/`delivered`/`cancelled`/`failed`/`undeliverable`（active = 前兩者；`undeliverable` = 投遞耗盡的 dead-letter，保留 result，010 新增） |
 | `silence_deadline` | timestamptz | | reset-on-each silence timer（每來一則 bump，~4s） |
@@ -107,7 +142,7 @@ erDiagram
 | `updated_at` | timestamptz | `now()` | 狀態變更時間 |
 
 **索引**:
-- `turns_one_active_per_user`: UNIQUE `(user_id)` WHERE status IN ('assembling','processing')（per-user 序列化）
+- `turns_one_active_per_chat`: UNIQUE `(chat_id)` WHERE status IN ('assembling','processing')（014 起 per-chat 序列化，取代 per-user）
 - `turns_due`: `(silence_deadline)` WHERE status = 'assembling'（到期掃描）
 - `turns_deliverable`: `(next_delivery_at NULLS FIRST, updated_at)` WHERE status = 'done'（投遞掃描，010 加退避閘門）
 - `turns_undeliverable`: `(updated_at)` WHERE status = 'undeliverable'（010；dead-letter / admin 摘要掃描）
@@ -160,6 +195,7 @@ LLM 超過門檻未回覆時，gateway 送出「取得答案」按鈕並在此�
 | :--- | :--- | :--- |
 | `id` | uuid | 主鍵 |
 | `user_id` | uuid | 關聯之用戶 ID |
+| `chat_id` | uuid | （014）群組記憶所屬群組；NULL＝個人記憶（私訊）。召回時兩者互不混用 |
 | `content` | text | 記憶文本內容 |
 | `embedding` | vector(768) | **關鍵**: 768 維向量 (用於 Gemini/Local Embedding) |
 | `metadata` | jsonb | 包含來源、類別等詮釋資料 |
