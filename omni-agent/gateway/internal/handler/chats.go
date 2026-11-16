@@ -1,0 +1,259 @@
+package handler
+
+// group-chat-participation：對話空間（chat）解析。
+//
+// DM＝單人 chat；群組＝多人 chat。群組需 admin 啟用（chats.settings.enabled）才會回應；
+// 啟用後沒點名 Cindy 的訊息只記 chat_messages（旁聽脈絡），點名才入 queue。
+// 群組內未綁定的發話者以訪客（guest）身分回應，並記 knock 通知 admin。
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"regexp"
+	"strings"
+	"time"
+
+	"omni-agent/gateway/internal/messenger"
+	"omni-agent/gateway/internal/model"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+const groupCallbackPrefix = "gc:"
+
+// chatCtx 是一則訊息所屬對話空間與發話者。
+type chatCtx struct {
+	ChatID       uuid.UUID
+	Kind         string // dm / group
+	Title        string
+	SenderUserID uuid.UUID // uuid.Nil = 訪客
+	SenderName   string
+	SenderRole   string // admin / member / guest
+}
+
+func (cc *chatCtx) apply(m *model.StandardMessage) {
+	m.ChatID = cc.ChatID.String()
+	m.ChatKind = cc.Kind
+	m.ChatTitle = cc.Title
+	m.SenderName = cc.SenderName
+	m.SenderRole = cc.SenderRole
+	if cc.SenderUserID != uuid.Nil {
+		m.UserID = cc.SenderUserID.String()
+	} else {
+		m.UserID = ""
+	}
+}
+
+// enqueueMessage 寫入 message_queue（chat_id／user_id 直接落欄位，forwarder 以 chat 組裝 turn）。
+func enqueueMessage(ctx context.Context, db *pgxpool.Pool, msgID string, payload []byte, cc *chatCtx) error {
+	var uid any
+	if cc.SenderUserID != uuid.Nil {
+		uid = cc.SenderUserID
+	}
+	_, err := db.Exec(ctx,
+		"INSERT INTO message_queue (id, payload, priority, status, chat_id, user_id) VALUES ($1, $2, 5, 'pending', $3, $4)",
+		msgID, payload, cc.ChatID, uid)
+	return err
+}
+
+// ensureChat 取得（或建立）chat。titleFn 只在需要時呼叫（新 chat 或缺 title）。
+// 回傳 inserted=true 表示首次看到。
+func ensureChat(ctx context.Context, db *pgxpool.Pool, platform, ext, kind string, titleFn func() string) (id uuid.UUID, title string, enabled, inserted bool, err error) {
+	var settings []byte
+	var t *string
+	err = db.QueryRow(ctx, "SELECT id, title, settings FROM chats WHERE platform = $1 AND external_id = $2",
+		platform, ext).Scan(&id, &t, &settings)
+	if err == nil {
+		if t != nil {
+			title = *t
+		}
+		if title == "" && titleFn != nil && kind == "group" {
+			if title = titleFn(); title != "" {
+				_, _ = db.Exec(ctx, "UPDATE chats SET title = $2, updated_at = NOW() WHERE id = $1", id, title)
+			}
+		}
+		var s struct {
+			Enabled bool `json:"enabled"`
+		}
+		_ = json.Unmarshal(settings, &s)
+		return id, title, s.Enabled || kind == "dm", false, nil
+	}
+	if titleFn != nil {
+		title = titleFn()
+	}
+	var tp *string
+	if title != "" {
+		tp = &title
+	}
+	err = db.QueryRow(ctx, `
+		INSERT INTO chats (platform, external_id, kind, title) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (platform, external_id) DO UPDATE SET updated_at = NOW()
+		RETURNING id, (xmax = 0)`, platform, ext, kind, tp).Scan(&id, &inserted)
+	if err != nil {
+		return uuid.Nil, "", false, false, err
+	}
+	if inserted && kind == "group" {
+		go notifyAdminsOfGroup(db, id)
+	}
+	return id, title, kind == "dm", inserted, nil
+}
+
+// dmChat：私訊的 chatCtx（發話者已確認為已綁定使用者）。
+func dmChat(ctx context.Context, db *pgxpool.Pool, platform, ext string, userID uuid.UUID, role string) (*chatCtx, error) {
+	id, _, _, _, err := ensureChat(ctx, db, platform, ext, "dm", nil)
+	if err != nil {
+		return nil, err
+	}
+	var name string
+	_ = db.QueryRow(ctx, "SELECT name FROM users WHERE id = $1", userID).Scan(&name)
+	return &chatCtx{ChatID: id, Kind: "dm", SenderUserID: userID, SenderName: name, SenderRole: role}, nil
+}
+
+// groupSender 描述群組訊息的發話者（平台側資訊）。
+type groupSender struct {
+	ExternalID  string // LINE userId / Telegram from.id
+	DisplayName string
+	ProfileFn   func() StrangerKnock // 訪客時才取（LINE 需打 API）
+}
+
+// groupGate：群組訊息的閘門。回傳 (cc, true) 表示要入 queue（已點名且允許回應）。
+// 其餘情況（未啟用、沒點名、被忽略的訪客）回 false；沒點名的訊息在此寫入旁聽脈絡。
+func groupGate(ctx context.Context, db *pgxpool.Pool, platform, groupExt string, titleFn func() string,
+	sender groupSender, addressed bool, text string) (*chatCtx, bool) {
+
+	chatID, title, enabled, _, err := ensureChat(ctx, db, platform, groupExt, "group", titleFn)
+	if err != nil {
+		log.Printf("group: ensure chat failed (%s/%s): %v", platform, groupExt, err)
+		return nil, false
+	}
+	if !enabled {
+		return nil, false // 未啟用：完全安靜、不記脈絡
+	}
+
+	cc := &chatCtx{ChatID: chatID, Kind: "group", Title: title, SenderRole: "guest", SenderName: sender.DisplayName}
+	accountQ := "SELECT u.id, u.name, u.role FROM users u JOIN line_accounts a ON a.user_id = u.id WHERE a.line_id = $1"
+	if platform == "telegram" {
+		accountQ = "SELECT u.id, u.name, u.role FROM users u JOIN telegram_accounts a ON a.user_id = u.id WHERE a.chat_id = $1"
+	}
+	var uid uuid.UUID
+	var name, role string
+	if db.QueryRow(ctx, accountQ, sender.ExternalID).Scan(&uid, &name, &role) == nil && role != "stranger" {
+		cc.SenderUserID, cc.SenderName, cc.SenderRole = uid, name, role
+		_, _ = db.Exec(ctx, `
+			INSERT INTO chat_members (chat_id, user_id) VALUES ($1, $2)
+			ON CONFLICT (chat_id, user_id) DO UPDATE SET last_seen_at = NOW()`, chatID, uid)
+	}
+
+	if !addressed {
+		var sid any
+		if cc.SenderUserID != uuid.Nil {
+			sid = cc.SenderUserID
+		}
+		if strings.TrimSpace(text) != "" {
+			_, _ = db.Exec(ctx,
+				"INSERT INTO chat_messages (chat_id, sender_user_id, sender_name, text) VALUES ($1, $2, $3, $4)",
+				chatID, sid, cc.SenderName, excerpt(text, 500))
+		}
+		return nil, false
+	}
+
+	if cc.SenderRole == "guest" {
+		k := StrangerKnock{Platform: platform, ExternalID: sender.ExternalID, DisplayName: sender.DisplayName, Text: text}
+		if sender.ProfileFn != nil {
+			k = sender.ProfileFn()
+			k.Text = text
+		}
+		k.SeenInChat = firstNonEmpty(title, "（未命名群組）")
+		if k.DisplayName != "" {
+			cc.SenderName = k.DisplayName
+		}
+		if RecordStranger(ctx, db, k).Ignored {
+			return nil, false // admin 已忽略此帳號：群組裡也不理
+		}
+		if cc.SenderName == "" {
+			cc.SenderName = "訪客"
+		}
+	}
+	return cc, true
+}
+
+var cindyNameRe = regexp.MustCompile(`(?i)cindy`)
+
+// mentionsCindyByName：文字直接叫名字（不分大小寫）。
+func mentionsCindyByName(text string) bool { return cindyNameRe.MatchString(text) }
+
+// --- admin：群組啟用 ---
+
+func notifyAdminsOfGroup(db *pgxpool.Pool, chatID uuid.UUID) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var platform, ext string
+	var title *string
+	if err := db.QueryRow(ctx, "SELECT platform, external_id, title FROM chats WHERE id = $1", chatID).
+		Scan(&platform, &ext, &title); err != nil {
+		return
+	}
+	name := "（未命名群組）"
+	if title != nil && *title != "" {
+		name = *title
+	}
+	text := fmt.Sprintf("👥 Cindy 被加進新群組（%s）\n群組：%s\nID：%s\n\n啟用後：被點名（@Cindy／回覆 Cindy／提到 Cindy）才回應，"+
+		"其餘訊息只當脈絡；群組記憶只留在該群組。未啟用：完全安靜。", platformLabel(platform), name, ext)
+	k := strings.ReplaceAll(chatID.String(), "-", "")
+	kb := [][]messenger.TelegramButton{{
+		{Text: "✅ 啟用", Data: groupCallbackPrefix + "on:" + k},
+		{Text: "🚫 不啟用", Data: groupCallbackPrefix + "off:" + k},
+	}}
+	for _, chat := range adminTelegramChats(ctx, db) {
+		if _, err := messenger.SendTelegramRich(chat, text, "", messenger.TelegramKeyboard(kb)); err != nil {
+			log.Printf("group: notify admin %s failed: %v", chat, err)
+		}
+	}
+}
+
+// HandleGroupCallback 處理 "gc:" 按鈕（admin 啟用／停用群組）。
+func HandleGroupCallback(db *pgxpool.Pool, cq *telegramCallbackQuery) bool {
+	if !strings.HasPrefix(cq.Data, groupCallbackPrefix) {
+		return false
+	}
+	go messenger.AnswerTelegramCallback(cq.ID)
+	if cq.Message == nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	chat := fmt.Sprintf("%d", cq.Message.Chat.ID)
+	if !isAdminTelegramChat(ctx, db, chat) {
+		return true
+	}
+	parts := strings.Split(strings.TrimPrefix(cq.Data, groupCallbackPrefix), ":")
+	if len(parts) != 2 {
+		return true
+	}
+	id, err := uuid.Parse(parts[1])
+	if err != nil {
+		return true
+	}
+	enabled := parts[0] == "on"
+	var title *string
+	if err := db.QueryRow(ctx, `
+		UPDATE chats SET settings = settings || jsonb_build_object('enabled', $2::boolean), updated_at = NOW()
+		WHERE id = $1 AND kind = 'group' RETURNING title`, id, enabled).Scan(&title); err != nil {
+		_, _ = messenger.SendTelegramRich(chat, "找不到這個群組。", "", nil)
+		return true
+	}
+	name := "這個群組"
+	if title != nil && *title != "" {
+		name = "「" + *title + "」"
+	}
+	_ = messenger.EditTelegramKeyboard(chat, cq.Message.MessageID, nil)
+	msg := fmt.Sprintf("✅ 已啟用%s。被點名才會回應。", name)
+	if !enabled {
+		msg = fmt.Sprintf("🚫 %s不啟用，Cindy 在裡面會保持安靜。", name)
+	}
+	_, _ = messenger.SendTelegramRich(chat, msg, "", nil)
+	return true
+}

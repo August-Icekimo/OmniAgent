@@ -48,10 +48,13 @@ func envInt(key string, def int) int {
 
 // turnPayload 是送往 brain /turn 的解耦請求：一個 turn 含其組裝起來的多則訊息。
 type turnPayload struct {
-	TurnID   string            `json:"turn_id"`
-	UserID   string            `json:"user_id"`
-	Platform string            `json:"platform"`
-	Messages []json.RawMessage `json:"messages"`
+	TurnID    string            `json:"turn_id"`
+	UserID    string            `json:"user_id"` // turn 發起者（群組訪客為空）
+	Platform  string            `json:"platform"`
+	ChatID    string            `json:"chat_id,omitempty"`
+	ChatKind  string            `json:"chat_kind,omitempty"`
+	ChatTitle string            `json:"chat_title,omitempty"`
+	Messages  []json.RawMessage `json:"messages"`
 }
 
 // assembleTurns 把待處理、尚未歸入 turn 的訊息收斂進使用者的組裝中 turn。
@@ -75,14 +78,13 @@ func assembleTurns(db *pgxpool.Pool) {
 		return
 	}
 
-	// 1.1 防護網：非 UUID 的 user_id（如未綁定的平台原始 ID）不能讓整段回填失敗、卡死全體；
-	//     直接標 failed 移出 pending（family-onboarding 起 gateway 已在入口攔截陌生人）。
+	// 1.1 防護網：turn 以 chat 組裝（group-chat-participation）；沒有 chat_id 的 pending 訊息
+	//     （舊版入口、iMessage 原始 ID 等）無法歸屬，直接標 failed，不能卡住全體。
 	if tag, err := db.Exec(ctx, `
 		UPDATE message_queue SET status = 'failed'
-		WHERE status = 'pending' AND user_id IS NULL
-		  AND COALESCE(payload->>'user_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+		WHERE status = 'pending' AND chat_id IS NULL
 	`); err == nil && tag.RowsAffected() > 0 {
-		log.Printf("turn assemble: dropped %d message(s) with non-UUID user_id", tag.RowsAffected())
+		log.Printf("turn assemble: dropped %d message(s) without chat_id", tag.RowsAffected())
 	}
 
 	// 1.5 撤回偵測（commit-point）：使用者在 turn 仍 processing 且未過 commit point
@@ -97,7 +99,8 @@ func assembleTurns(db *pgxpool.Pool) {
 		  AND t.cancel_requested = false
 		  AND EXISTS (
 		      SELECT 1 FROM message_queue mq
-		      WHERE mq.user_id = t.user_id AND mq.status = 'pending' AND mq.turn_id IS NULL
+		      WHERE mq.chat_id = t.chat_id AND mq.user_id IS NOT DISTINCT FROM t.user_id
+		        AND mq.status = 'pending' AND mq.turn_id IS NULL
 		  )
 	`); err != nil {
 		log.Printf("turn assemble: withdrawal detection failed: %v", err)
@@ -117,19 +120,20 @@ func assembleTurns(db *pgxpool.Pool) {
 	// 2. 為「有待處理散訊息、但目前無進行中 turn」的使用者建立組裝 turn。
 	//    NOT EXISTS 在單一 forwarder 迴圈下足以避免重複建立；unique index 為防護網。
 	if _, err := db.Exec(ctx, `
-		INSERT INTO turns (user_id, platform, silence_deadline, hard_deadline)
-		SELECT DISTINCT ON (mq.user_id)
+		INSERT INTO turns (user_id, chat_id, platform, silence_deadline, hard_deadline)
+		SELECT DISTINCT ON (mq.chat_id)
 		       mq.user_id,
+		       mq.chat_id,
 		       mq.payload->>'platform',
 		       NOW() + make_interval(secs => $1),
 		       NOW() + make_interval(secs => $2)
 		FROM message_queue mq
-		WHERE mq.status = 'pending' AND mq.turn_id IS NULL AND mq.user_id IS NOT NULL
+		WHERE mq.status = 'pending' AND mq.turn_id IS NULL AND mq.chat_id IS NOT NULL
 		  AND NOT EXISTS (
 		      SELECT 1 FROM turns t
-		      WHERE t.user_id = mq.user_id AND t.status IN ('assembling', 'processing')
+		      WHERE t.chat_id = mq.chat_id AND t.status IN ('assembling', 'processing')
 		  )
-		ORDER BY mq.user_id, mq.created_at ASC
+		ORDER BY mq.chat_id, mq.created_at ASC
 	`, silence, ceiling); err != nil {
 		log.Printf("turn assemble: create turns failed: %v", err)
 		return
@@ -143,7 +147,7 @@ func assembleTurns(db *pgxpool.Pool) {
 			SET turn_id = t.id
 			FROM turns t
 			WHERE mq.status = 'pending' AND mq.turn_id IS NULL
-			  AND t.user_id = mq.user_id AND t.status = 'assembling'
+			  AND t.chat_id = mq.chat_id AND t.status = 'assembling'
 			RETURNING t.id
 		)
 		UPDATE turns
@@ -165,8 +169,9 @@ func dispatchDueTurn(db *pgxpool.Pool, turnURL string) bool {
 	}
 	defer tx.Rollback(ctx)
 
-	var turnID, userID, platform string
+	var turnID, userID, platform, chatID, chatKind, chatTitle string
 	err = tx.QueryRow(ctx, `
+		WITH picked AS (
 		UPDATE turns
 		SET status = 'processing', updated_at = NOW()
 		WHERE id = (
@@ -177,8 +182,12 @@ func dispatchDueTurn(db *pgxpool.Pool, turnURL string) bool {
 			FOR UPDATE SKIP LOCKED
 			LIMIT 1
 		)
-		RETURNING id, user_id::text, platform
-	`).Scan(&turnID, &userID, &platform)
+		RETURNING id, user_id, platform, chat_id
+		)
+		SELECT p.id, COALESCE(p.user_id::text, ''), p.platform, COALESCE(p.chat_id::text, ''),
+		       COALESCE(c.kind, 'dm'), COALESCE(c.title, '')
+		FROM picked p LEFT JOIN chats c ON c.id = p.chat_id
+	`).Scan(&turnID, &userID, &platform, &chatID, &chatKind, &chatTitle)
 	if err != nil {
 		return false // 無到期 turn
 	}
@@ -210,13 +219,16 @@ func dispatchDueTurn(db *pgxpool.Pool, turnURL string) bool {
 	}
 
 	body, _ := json.Marshal(turnPayload{
-		TurnID:   turnID,
-		UserID:   userID,
-		Platform: platform,
-		Messages: messages,
+		TurnID:    turnID,
+		UserID:    userID,
+		Platform:  platform,
+		ChatID:    chatID,
+		ChatKind:  chatKind,
+		ChatTitle: chatTitle,
+		Messages:  messages,
 	})
 
-	log.Printf("turn dispatch: turn %s (user=%s, %d msgs) → %s", turnID, userID, len(messages), turnURL)
+	log.Printf("turn dispatch: turn %s (chat=%s/%s, user=%s, %d msgs) → %s", turnID, chatKind, chatID, userID, len(messages), turnURL)
 	resp, err := http.Post(turnURL, "application/json", bytes.NewReader(body))
 	if err != nil {
 		log.Printf("turn dispatch: brain POST failed (turn=%s): %v", turnID, err)
@@ -245,6 +257,7 @@ func dispatchDueTurn(db *pgxpool.Pool, turnURL string) bool {
 //   - 成功 → status='delivered'、message_queue done。
 //   - 失敗且可重試且未達上限 → 留 status='done'、排 next_delivery_at 退避（不標 message_queue done）。
 //   - 終局錯誤或達上限 → status='undeliverable'（保留 result）、message_queue failed、LINE 取件按鈕轉 error。
+//
 // next_delivery_at 閘門確保失敗 turn 不緊迴圈、不阻塞其他 done turn。
 func deliverDoneTurn(db *pgxpool.Pool) bool {
 	ctx := context.Background()
@@ -254,18 +267,20 @@ func deliverDoneTurn(db *pgxpool.Pool) bool {
 	}
 	defer tx.Rollback(ctx)
 
-	var turnID, userID, platform, result string
+	var turnID, userID, platform, result, target, chatKind string
 	var attempts int
 	var optionsRaw []byte // turns.options（reply-quick-options）；NULL = 無按鈕
+	// 投遞目標＝chat 的 external_id（群組 → 群組；私訊等同發話者帳號）；舊 turn 無 chat 時退回 user_id 解析。
 	err = tx.QueryRow(ctx, `
-		SELECT id, user_id::text, platform, COALESCE(result, ''), delivery_attempts, options
-		FROM turns
-		WHERE status = 'done'
-		  AND (next_delivery_at IS NULL OR NOW() >= next_delivery_at)
-		ORDER BY next_delivery_at ASC NULLS FIRST, updated_at ASC
-		FOR UPDATE SKIP LOCKED
+		SELECT t.id, COALESCE(t.user_id::text, ''), t.platform, COALESCE(t.result, ''), t.delivery_attempts, t.options,
+		       COALESCE(c.external_id, ''), COALESCE(c.kind, 'dm')
+		FROM turns t LEFT JOIN chats c ON c.id = t.chat_id
+		WHERE t.status = 'done'
+		  AND (t.next_delivery_at IS NULL OR NOW() >= t.next_delivery_at)
+		ORDER BY t.next_delivery_at ASC NULLS FIRST, t.updated_at ASC
+		FOR UPDATE OF t SKIP LOCKED
 		LIMIT 1
-	`).Scan(&turnID, &userID, &platform, &result, &attempts, &optionsRaw)
+	`).Scan(&turnID, &userID, &platform, &result, &attempts, &optionsRaw, &target, &chatKind)
 	if err != nil {
 		return false
 	}
@@ -293,8 +308,8 @@ func deliverDoneTurn(db *pgxpool.Pool) bool {
 		return true
 	}
 
-	// 慢回應按鈕已送出：答案進快取，改由 postback 取件（不經平台 API，視為投遞成功）。
-	if claimPendingLineReply(db, ctx, &lastMsg, result, optionsRaw) {
+	// 慢回應按鈕已送出：答案進快取，改由 postback 取件（不經平台 API，視為投遞成功）。僅私訊。
+	if chatKind != "group" && claimPendingLineReply(db, ctx, &lastMsg, result, optionsRaw) {
 		log.Printf("turn deliver: turn %s cached for LINE postback", turnID)
 		markTurnDelivered(tx, ctx, turnID)
 		tx.Commit(ctx)
@@ -317,7 +332,10 @@ func deliverDoneTurn(db *pgxpool.Pool) bool {
 		opts.ReplyToMessageID = lastMsg.SourceMessageID
 	}
 
-	sendErr := messenger.SendReplyWithOptions(db, platform, userID, result, opts)
+	if target == "" {
+		target = userID
+	}
+	sendErr := messenger.SendReplyWithOptions(db, platform, target, result, opts)
 	if sendErr == nil {
 		markTurnDelivered(tx, ctx, turnID)
 		tx.Commit(ctx)

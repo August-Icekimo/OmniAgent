@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -129,4 +131,60 @@ func EditTelegramText(chatID string, messageID int, text string, rows [][]Telegr
 		"text":         text,
 		"reply_markup": TelegramKeyboard(rows),
 	})
+}
+
+// LineGroupSummary：GET /v2/bot/group/{groupId}/summary（取群組名）。
+func LineGroupName(groupID string) string {
+	type summary struct {
+		GroupName string `json:"groupName"`
+	}
+	s, err := fetchLineJSON[summary]("https://api.line.me/v2/bot/group/" + groupID + "/summary")
+	if err != nil {
+		log.Printf("LINE group summary failed (%s): %v", groupID, err)
+		return ""
+	}
+	return s.GroupName
+}
+
+// FetchLineGroupMemberProfile：群組／多人聊天室成員 profile（不需加好友）。
+// kind 為 "group" 或 "room"。
+func FetchLineGroupMemberProfile(kind, groupID, userID string) (*LineProfile, error) {
+	return fetchLineJSON[LineProfile]("https://api.line.me/v2/bot/" + kind + "/" + groupID + "/member/" + userID)
+}
+
+var (
+	tgBotMu       sync.Mutex
+	tgBotID       int64
+	tgBotUsername string
+)
+
+// TelegramBotInfo 回傳 bot 自己的 id 與 username（getMe，成功後快取；失敗下次再試）。
+func TelegramBotInfo() (int64, string) {
+	tgBotMu.Lock()
+	defer tgBotMu.Unlock()
+	if tgBotID != 0 {
+		return tgBotID, tgBotUsername
+	}
+	token := os.Getenv("TELEGRAM_BOT_TOKEN")
+	if token == "" {
+		return 0, ""
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(fmt.Sprintf("https://api.telegram.org/bot%s/getMe", token))
+	if err != nil {
+		log.Printf("Telegram getMe failed: %v", err)
+		return 0, ""
+	}
+	defer resp.Body.Close()
+	var out struct {
+		Result struct {
+			ID       int64  `json:"id"`
+			Username string `json:"username"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || out.Result.ID == 0 {
+		return 0, ""
+	}
+	tgBotID, tgBotUsername = out.Result.ID, out.Result.Username
+	return tgBotID, tgBotUsername
 }

@@ -19,6 +19,13 @@ type StandardMessage struct {
 	Text            string      `json:"text,omitempty"`
 	Attachment      *Attachment `json:"attachment,omitempty"`
 
+	// group-chat-participation：對話空間與發話者。UserID 為發話者 users.id（訪客為空字串）。
+	ChatID     string `json:"chat_id,omitempty"`
+	ChatKind   string `json:"chat_kind,omitempty"`  // dm / group
+	ChatTitle  string `json:"chat_title,omitempty"` // 群組名
+	SenderName string `json:"sender_name,omitempty"`
+	SenderRole string `json:"sender_role,omitempty"` // admin / member / guest
+
 	// LINE 專用：Reply API 免費但 token 單次使用、約 60 秒過期。
 	// token 隨訊息過 message_queue，送出前由 messenger 檢查 TTL。
 	ReplyToken          string `json:"reply_token,omitempty"`

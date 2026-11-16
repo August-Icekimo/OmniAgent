@@ -56,14 +56,21 @@ type telegramMessage struct {
 		LanguageCode string `json:"language_code"`
 	} `json:"from"`
 	Chat struct {
-		ID int64 `json:"id"`
+		ID    int64  `json:"id"`
+		Type  string `json:"type"` // private / group / supergroup / channel
+		Title string `json:"title"`
 	} `json:"chat"`
-	// 被回覆的那則訊息（family-onboarding 改名流程比對 message_id）
+	// 被回覆的那則訊息（改名流程比對 message_id；群組判斷是否回覆 Cindy）
 	ReplyToMessage *struct {
 		MessageID int `json:"message_id"`
+		From      *struct {
+			ID int64 `json:"id"`
+		} `json:"from"`
 	} `json:"reply_to_message"`
-	Text  string `json:"text"`
-	Photo []struct {
+	Entities        []telegramEntity `json:"entities"`
+	CaptionEntities []telegramEntity `json:"caption_entities"`
+	Text            string           `json:"text"`
+	Photo           []struct {
 		FileID       string `json:"file_id"`
 		FileUniqueID string `json:"file_unique_id"`
 		FileSize     int64  `json:"file_size"`
@@ -125,7 +132,8 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 		// 按鈕點擊：轉成「使用者送出按鈕文字」的一般文字訊息，走下方同一條流程
 		if payload.Message == nil && payload.CallbackQuery != nil {
 			// family-onboarding：admin 的陌生人處置按鈕（kn:）由 gateway 直接處理，不進 brain。
-			if HandleKnockCallback(db, payload.CallbackQuery) || HandleMemberCallback(db, payload.CallbackQuery) {
+			if HandleKnockCallback(db, payload.CallbackQuery) || HandleMemberCallback(db, payload.CallbackQuery) ||
+				HandleGroupCallback(db, payload.CallbackQuery) {
 				c.JSON(http.StatusOK, gin.H{"status": "knock_callback"})
 				return
 			}
@@ -145,47 +153,76 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 
 		chatIDStr := strconv.FormatInt(payload.Message.Chat.ID, 10)
 
-		// 1. Identity Lookup
+		// 1. Identity Lookup（私訊）／群組閘門（group-chat-participation）
 		var userID uuid.UUID
 		var role string
-		err = db.QueryRow(c.Request.Context(),
-			"SELECT u.id, u.role FROM users u JOIN telegram_accounts ta ON u.id = ta.user_id WHERE ta.chat_id = $1",
-			chatIDStr).Scan(&userID, &role)
-
-		if err != nil || role == "stranger" {
-			// Stranger handling（family-onboarding）：upsert knock、即時通知 admin；只在首次敲門回一句話。
-			log.Printf("Stranger/Unauthorized chat_id: %s", chatIDStr)
-			from := payload.Message.From
-			first := RecordStranger(c.Request.Context(), db, StrangerKnock{
-				Platform:    "telegram",
-				ExternalID:  chatIDStr,
-				DisplayName: strings.TrimSpace(from.FirstName + " " + from.LastName),
-				Profile: map[string]any{
-					"username": from.Username,
-					"language": from.LanguageCode,
+		var cc *chatCtx
+		if t := payload.Message.Chat.Type; t == "group" || t == "supergroup" {
+			m := payload.Message
+			from := m.From
+			var ok bool
+			cc, ok = groupGate(c.Request.Context(), db, "telegram", chatIDStr,
+				func() string { return m.Chat.Title },
+				groupSender{
+					ExternalID:  strconv.FormatInt(from.ID, 10),
+					DisplayName: strings.TrimSpace(from.FirstName + " " + from.LastName),
+					ProfileFn: func() StrangerKnock {
+						return StrangerKnock{Platform: "telegram", ExternalID: strconv.FormatInt(from.ID, 10),
+							DisplayName: strings.TrimSpace(from.FirstName + " " + from.LastName),
+							Profile:     map[string]any{"username": from.Username, "language": from.LanguageCode}}
+					},
 				},
-				Text: firstNonEmpty(payload.Message.Text, payload.Message.Caption, "（非文字訊息）"),
-			})
-			if first {
-				messenger.SendReply(db, "telegram", chatIDStr, strangerReplyText("telegram"))
+				telegramAddressesBot(m), firstNonEmpty(m.Text, m.Caption, telegramPlaceholder(m)))
+			if !ok {
+				c.JSON(http.StatusOK, gin.H{"status": "group_ignored"})
+				return
 			}
-			c.JSON(http.StatusOK, gin.H{"status": "stranger_handled"})
-			return
-		}
+			userID, role = cc.SenderUserID, cc.SenderRole
+		} else {
+			err = db.QueryRow(c.Request.Context(),
+				"SELECT u.id, u.role FROM users u JOIN telegram_accounts ta ON u.id = ta.user_id WHERE ta.chat_id = $1",
+				chatIDStr).Scan(&userID, &role)
 
-		// admin 帳號關係管理（不進 brain）：等待中的改名輸入、回覆「已新增」改名、/members
-		if role == "admin" && payload.Message.Text != "" {
-			ctx := c.Request.Context()
-			text := strings.TrimSpace(payload.Message.Text)
-			handled := HandleAdminAwaitedInput(ctx, db, chatIDStr, text) ||
-				(payload.Message.ReplyToMessage != nil &&
-					HandleAdminRenameReply(ctx, db, chatIDStr, payload.Message.ReplyToMessage.MessageID, text))
-			if !handled && (text == "/members" || strings.HasPrefix(text, "/members@")) {
-				HandleMembersCommand(ctx, db, chatIDStr)
-				handled = true
+			if err != nil || role == "stranger" {
+				// Stranger handling（family-onboarding）：upsert knock、即時通知 admin；只在首次敲門回一句話。
+				log.Printf("Stranger/Unauthorized chat_id: %s", chatIDStr)
+				from := payload.Message.From
+				first := RecordStranger(c.Request.Context(), db, StrangerKnock{
+					Platform:    "telegram",
+					ExternalID:  chatIDStr,
+					DisplayName: strings.TrimSpace(from.FirstName + " " + from.LastName),
+					Profile: map[string]any{
+						"username": from.Username,
+						"language": from.LanguageCode,
+					},
+					Text: firstNonEmpty(payload.Message.Text, payload.Message.Caption, "（非文字訊息）"),
+				}).First
+				if first {
+					messenger.SendReply(db, "telegram", chatIDStr, strangerReplyText("telegram"))
+				}
+				c.JSON(http.StatusOK, gin.H{"status": "stranger_handled"})
+				return
 			}
-			if handled {
-				c.JSON(http.StatusOK, gin.H{"status": "admin_handled"})
+
+			// admin 帳號關係管理（不進 brain）：等待中的改名輸入、回覆「已新增」改名、/members
+			if role == "admin" && payload.Message.Text != "" {
+				ctx := c.Request.Context()
+				text := strings.TrimSpace(payload.Message.Text)
+				handled := HandleAdminAwaitedInput(ctx, db, chatIDStr, text) ||
+					(payload.Message.ReplyToMessage != nil &&
+						HandleAdminRenameReply(ctx, db, chatIDStr, payload.Message.ReplyToMessage.MessageID, text))
+				if !handled && (text == "/members" || strings.HasPrefix(text, "/members@")) {
+					HandleMembersCommand(ctx, db, chatIDStr)
+					handled = true
+				}
+				if handled {
+					c.JSON(http.StatusOK, gin.H{"status": "admin_handled"})
+					return
+				}
+			}
+			if cc, err = dmChat(c.Request.Context(), db, "telegram", chatIDStr, userID, role); err != nil {
+				log.Printf("Telegram: dm chat resolve failed: %v", err)
+				c.JSON(http.StatusOK, gin.H{"error": "db error"})
 				return
 			}
 		}
@@ -310,6 +347,7 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 			Text:            text,
 			Attachment:      attachment,
 		}
+		cc.apply(&stdMsg)
 
 		payloadJSON, marshalErr := json.Marshal(stdMsg)
 		if marshalErr != nil {
@@ -318,10 +356,7 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 			return
 		}
 
-		_, err = db.Exec(c.Request.Context(),
-			"INSERT INTO message_queue (id, payload, priority, status) VALUES ($1, $2, $3, $4)",
-			msgId, payloadJSON, 5, "pending")
-		if err != nil {
+		if err = enqueueMessage(c.Request.Context(), db, msgId, payloadJSON, cc); err != nil {
 			log.Printf("DB write error for telegram updates: %v", err)
 			c.JSON(http.StatusOK, gin.H{"error": "db error"})
 			return
@@ -542,6 +577,53 @@ func firstNonEmpty(vals ...string) string {
 		if strings.TrimSpace(v) != "" {
 			return v
 		}
+	}
+	return ""
+}
+
+type telegramEntity struct {
+	Type   string `json:"type"` // mention / text_mention / bot_command …
+	Offset int    `json:"offset"`
+	Length int    `json:"length"`
+	User   *struct {
+		ID int64 `json:"id"`
+	} `json:"user"`
+}
+
+// telegramAddressesBot：群組訊息是否在叫 Cindy（@bot、/cmd@bot、text_mention、回覆 Cindy、提到名字）。
+func telegramAddressesBot(m *telegramMessage) bool {
+	text := firstNonEmpty(m.Text, m.Caption)
+	if mentionsCindyByName(text) {
+		return true
+	}
+	botID, botUser := messenger.TelegramBotInfo()
+	if m.ReplyToMessage != nil && m.ReplyToMessage.From != nil && botID != 0 && m.ReplyToMessage.From.ID == botID {
+		return true
+	}
+	if botUser != "" && strings.Contains(strings.ToLower(text), "@"+strings.ToLower(botUser)) {
+		return true
+	}
+	for _, e := range append(append([]telegramEntity{}, m.Entities...), m.CaptionEntities...) {
+		if e.Type == "text_mention" && e.User != nil && botID != 0 && e.User.ID == botID {
+			return true
+		}
+	}
+	return false
+}
+
+// telegramPlaceholder：非文字訊息在旁聽脈絡中的佔位描述。
+func telegramPlaceholder(m *telegramMessage) string {
+	switch {
+	case len(m.Photo) > 0:
+		return "[圖片]"
+	case m.Voice != nil:
+		return "[語音]"
+	case m.Sticker != nil:
+		return "[貼圖]"
+	case m.Video != nil:
+		return "[影片]"
+	case m.Document != nil:
+		return "[檔案]"
 	}
 	return ""
 }

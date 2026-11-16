@@ -30,12 +30,20 @@ type lineWebhookBody struct {
 		Type       string `json:"type"`
 		ReplyToken string `json:"replyToken"`
 		Source     struct {
-			UserId string `json:"userId"`
+			Type    string `json:"type"` // user / group / room
+			UserId  string `json:"userId"`
+			GroupId string `json:"groupId"`
+			RoomId  string `json:"roomId"`
 		} `json:"source"`
 		Message struct {
-			Type       string `json:"type"`
-			Text       string `json:"text"`
-			Id         string `json:"id"`
+			Type    string `json:"type"`
+			Text    string `json:"text"`
+			Id      string `json:"id"`
+			Mention *struct {
+				Mentionees []struct {
+					IsSelf bool `json:"isSelf"`
+				} `json:"mentionees"`
+			} `json:"mention"`
 			PackageId  string `json:"packageId"`
 			StickerId  string `json:"stickerId"`
 			Duration   int    `json:"duration"`
@@ -84,6 +92,14 @@ func LineWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 		}
 
 		for _, event := range payload.Events {
+			// group-chat-participation：群組／多人聊天室
+			groupExt := firstNonEmpty(event.Source.GroupId, event.Source.RoomId)
+			isGroup := event.Source.Type == "group" || event.Source.Type == "room"
+			if isGroup && event.Type == "join" {
+				// Cindy 被加進群組 → 建 chat、通知 admin 啟用
+				_, _, _, _, _ = ensureChat(c.Request.Context(), db, "line", groupExt, "group", lineGroupTitleFn(event.Source.Type, groupExt))
+				continue
+			}
 			if event.Type == "postback" {
 				handleLinePostback(db, event.Source.UserId, event.ReplyToken, event.Postback.Data)
 				continue
@@ -92,24 +108,57 @@ func LineWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 				continue // ignore non-message events silently
 			}
 
-			// 1. Identity Lookup
-			var userIDStr string = event.Source.UserId
+			// 1. Identity Lookup（私訊）／群組閘門
+			var userIDStr string
 			var dbUserID uuid.UUID
-			err = db.QueryRow(c.Request.Context(),
-				"SELECT u.id FROM users u JOIN line_accounts la ON u.id = la.user_id WHERE la.line_id = $1",
-				event.Source.UserId).Scan(&dbUserID)
-
-			if err != nil {
-				// family-onboarding：未綁定帳號一律攔下、不入 queue。
-				// （舊行為以原始 U… ID 入 queue，forwarder 的 ::uuid 轉型失敗會卡死全體 turn。）
-				handleLineStranger(c.Request.Context(), db, event.Source.UserId, event.ReplyToken,
-					firstNonEmpty(event.Message.Text, "（"+event.Message.Type+" 訊息）"))
-				continue
+			var cc *chatCtx
+			if isGroup {
+				addressed := mentionsCindyByName(event.Message.Text)
+				if m := event.Message.Mention; m != nil {
+					for _, me := range m.Mentionees {
+						addressed = addressed || me.IsSelf
+					}
+				}
+				srcType, uid := event.Source.Type, event.Source.UserId
+				var ok bool
+				cc, ok = groupGate(c.Request.Context(), db, "line", groupExt, lineGroupTitleFn(srcType, groupExt),
+					groupSender{ExternalID: uid, ProfileFn: func() StrangerKnock {
+						k := StrangerKnock{Platform: "line", ExternalID: uid, Profile: map[string]any{}}
+						if p, err := messenger.FetchLineGroupMemberProfile(srcType, groupExt, uid); err == nil {
+							k.DisplayName, k.PictureURL = p.DisplayName, p.PictureURL
+						}
+						return k
+					}},
+					addressed, firstNonEmpty(event.Message.Text, "["+event.Message.Type+"]"))
+				if !ok {
+					continue
+				}
+				dbUserID = cc.SenderUserID
+				userIDStr = "guest" // 附件暫存目錄；payload 的 user_id 由 cc.apply 決定
+				if cc.SenderUserID != uuid.Nil {
+					userIDStr = cc.SenderUserID.String()
+				}
+			} else {
+				err = db.QueryRow(c.Request.Context(),
+					"SELECT u.id, u.role FROM users u JOIN line_accounts la ON u.id = la.user_id WHERE la.line_id = $1",
+					event.Source.UserId).Scan(&dbUserID, new(string))
+				if err != nil {
+					// family-onboarding：未綁定帳號一律攔下、不入 queue。
+					// （舊行為以原始 U… ID 入 queue，forwarder 的 ::uuid 轉型失敗會卡死全體 turn。）
+					handleLineStranger(c.Request.Context(), db, event.Source.UserId, event.ReplyToken,
+						firstNonEmpty(event.Message.Text, "（"+event.Message.Type+" 訊息）"))
+					continue
+				}
+				var role string
+				_ = db.QueryRow(c.Request.Context(), "SELECT role FROM users WHERE id = $1", dbUserID).Scan(&role)
+				if cc, err = dmChat(c.Request.Context(), db, "line", event.Source.UserId, dbUserID, role); err != nil {
+					log.Printf("LINE: dm chat resolve failed: %v", err)
+					continue
+				}
+				userIDStr = dbUserID.String()
+				// 即時回饋：loading 動畫（免費，bot 回覆時自動消失，僅 DM 有效）
+				go messenger.SendLineLoading(event.Source.UserId)
 			}
-			userIDStr = dbUserID.String()
-
-			// 即時回饋：loading 動畫（免費，bot 回覆時自動消失，僅 DM 有效）
-			go messenger.SendLineLoading(event.Source.UserId)
 
 			// 2. Message Parsing
 			messageType := event.Message.Type
@@ -157,6 +206,7 @@ func LineWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 			if event.ReplyToken != "" {
 				stdMsg.ReplyTokenExpiresAt = time.Now().Add(lineReplyTokenTTL).Unix()
 			}
+			cc.apply(&stdMsg)
 
 			payloadJSON, marshalErr := json.Marshal(stdMsg)
 			if marshalErr != nil {
@@ -165,16 +215,14 @@ func LineWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 				return
 			}
 
-			_, err = db.Exec(c.Request.Context(),
-				"INSERT INTO message_queue (id, payload, priority, status) VALUES ($1, $2, $3, $4)",
-				msgId, payloadJSON, 5, "pending")
-			if err != nil {
+			if err = enqueueMessage(c.Request.Context(), db, msgId, payloadJSON, cc); err != nil {
+				log.Printf("LINE enqueue failed: %v", err)
 				c.JSON(http.StatusInternalServerError, gin.H{"error": "db error"})
 				return
 			}
 
-			// 慢回應監看：超過門檻仍未投遞時，燒掉 reply token 送 postback 按鈕
-			if event.ReplyToken != "" {
+			// 慢回應監看：超過門檻仍未投遞時，燒掉 reply token 送 postback 按鈕（僅私訊；群組逾時改 push）
+			if event.ReplyToken != "" && !isGroup {
 				go monitorSlowLineReply(db, msgId, event.Source.UserId, event.ReplyToken, stdMsg.ReplyTokenExpiresAt, stdMsg.QuoteToken)
 			}
 
@@ -405,9 +453,19 @@ func handleLineStranger(ctx context.Context, db *pgxpool.Pool, lineID, replyToke
 	} else {
 		log.Printf("LINE profile fetch failed for %s: %v", lineID, err)
 	}
-	if RecordStranger(ctx, db, k) && replyToken != "" {
+	if RecordStranger(ctx, db, k).First && replyToken != "" {
 		if err := messenger.SendLineReplyText(replyToken, lineID, strangerReplyText("line"), "", nil); err != nil {
 			log.Printf("LINE stranger reply failed: %v", err)
 		}
+	}
+}
+
+// lineGroupTitleFn：延遲取群組名（room 沒有名稱）。
+func lineGroupTitleFn(srcType, groupID string) func() string {
+	return func() string {
+		if srcType != "group" {
+			return "多人聊天室"
+		}
+		return messenger.LineGroupName(groupID)
 	}
 }

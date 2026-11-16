@@ -54,9 +54,14 @@ func excerpt(s string, n int) string {
 	return string([]rune(s)[:n]) + "…"
 }
 
-// RecordStranger upsert 一筆敲門；回傳 first=true 表示首次敲門（應回陌生人一句話）。
-// ignored 的帳號回 first=false 且不通知（完全安靜）。通知在背景送出。
-func RecordStranger(ctx context.Context, db *pgxpool.Pool, k StrangerKnock) (first bool) {
+// knockResult：First＝首次敲門（應回陌生人一句話）；Ignored＝admin 已忽略（完全安靜）。
+type knockResult struct {
+	First   bool
+	Ignored bool
+}
+
+// RecordStranger upsert 一筆敲門；已處置的帳號不再通知。通知在背景送出。
+func RecordStranger(ctx context.Context, db *pgxpool.Pool, k StrangerKnock) knockResult {
 	if k.Profile == nil {
 		k.Profile = map[string]any{}
 	}
@@ -92,16 +97,16 @@ func RecordStranger(ctx context.Context, db *pgxpool.Pool, k StrangerKnock) (fir
 		Scan(&knockID, &inserted, &resolution, &needNotify)
 	if err != nil {
 		log.Printf("onboarding: record stranger failed (%s/%s): %v", k.Platform, k.ExternalID, err)
-		return false
+		return knockResult{}
 	}
 	if resolution != nil {
 		// 已處置過（ignored，或 bound 後帳號映射被手動刪除）：不再打擾 admin。
-		return false
+		return knockResult{Ignored: *resolution == "ignored"}
 	}
 	if needNotify {
 		go notifyAdminsOfKnock(db, knockID)
 	}
-	return inserted
+	return knockResult{First: inserted}
 }
 
 // adminTelegramChats 回傳所有 admin 的 Telegram chat_id。
