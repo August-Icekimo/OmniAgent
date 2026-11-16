@@ -69,10 +69,20 @@ func assembleTurns(db *pgxpool.Pool) {
 		UPDATE message_queue
 		SET user_id = (payload->>'user_id')::uuid
 		WHERE status = 'pending' AND user_id IS NULL
-		  AND payload->>'user_id' IS NOT NULL AND payload->>'user_id' <> ''
+		  AND payload->>'user_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 	`); err != nil {
 		log.Printf("turn assemble: backfill user_id failed: %v", err)
 		return
+	}
+
+	// 1.1 防護網：非 UUID 的 user_id（如未綁定的平台原始 ID）不能讓整段回填失敗、卡死全體；
+	//     直接標 failed 移出 pending（family-onboarding 起 gateway 已在入口攔截陌生人）。
+	if tag, err := db.Exec(ctx, `
+		UPDATE message_queue SET status = 'failed'
+		WHERE status = 'pending' AND user_id IS NULL
+		  AND COALESCE(payload->>'user_id', '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+	`); err == nil && tag.RowsAffected() > 0 {
+		log.Printf("turn assemble: dropped %d message(s) with non-UUID user_id", tag.RowsAffected())
 	}
 
 	// 1.5 撤回偵測（commit-point）：使用者在 turn 仍 processing 且未過 commit point

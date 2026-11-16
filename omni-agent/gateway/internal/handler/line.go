@@ -99,11 +99,14 @@ func LineWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 				"SELECT u.id FROM users u JOIN line_accounts la ON u.id = la.user_id WHERE la.line_id = $1",
 				event.Source.UserId).Scan(&dbUserID)
 
-			if err == nil {
-				userIDStr = dbUserID.String()
-			} else {
-				log.Printf("LINE user not registered in line_accounts: %s, using raw ID as fallback", event.Source.UserId)
+			if err != nil {
+				// family-onboarding：未綁定帳號一律攔下、不入 queue。
+				// （舊行為以原始 U… ID 入 queue，forwarder 的 ::uuid 轉型失敗會卡死全體 turn。）
+				handleLineStranger(c.Request.Context(), db, event.Source.UserId, event.ReplyToken,
+					firstNonEmpty(event.Message.Text, "（"+event.Message.Type+" 訊息）"))
+				continue
 			}
+			userIDStr = dbUserID.String()
 
 			// 即時回饋：loading 動畫（免費，bot 回覆時自動消失，僅 DM 有效）
 			go messenger.SendLineLoading(event.Source.UserId)
@@ -387,4 +390,24 @@ func saveToWorkspace(userID, fileName, mimeType string, body io.Reader) (*model.
 		SizeBytes: n,
 		LocalPath: localPath,
 	}, nil
+}
+
+// handleLineStranger：未綁定 LINE 帳號敲門 → 取 profile、upsert knock、通知 admin；
+// 首次敲門以 reply token（免費）回一句話。
+func handleLineStranger(ctx context.Context, db *pgxpool.Pool, lineID, replyToken, text string) {
+	log.Printf("LINE stranger (not in line_accounts): %s", lineID)
+	k := StrangerKnock{Platform: "line", ExternalID: lineID, Text: text, Profile: map[string]any{}}
+	if p, err := messenger.FetchLineProfile(lineID); err == nil {
+		k.DisplayName = p.DisplayName
+		k.PictureURL = p.PictureURL
+		k.Profile["status_message"] = p.StatusMessage
+		k.Profile["language"] = p.Language
+	} else {
+		log.Printf("LINE profile fetch failed for %s: %v", lineID, err)
+	}
+	if RecordStranger(ctx, db, k) && replyToken != "" {
+		if err := messenger.SendLineReplyText(replyToken, lineID, strangerReplyText("line"), "", nil); err != nil {
+			log.Printf("LINE stranger reply failed: %v", err)
+		}
+	}
 }

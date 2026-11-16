@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,11 +48,20 @@ type telegramCallbackQuery struct {
 type telegramMessage struct {
 	MessageID int `json:"message_id"`
 	From      struct {
-		ID int64 `json:"id"`
+		ID           int64  `json:"id"`
+		IsBot        bool   `json:"is_bot"`
+		FirstName    string `json:"first_name"`
+		LastName     string `json:"last_name"`
+		Username     string `json:"username"`
+		LanguageCode string `json:"language_code"`
 	} `json:"from"`
 	Chat struct {
 		ID int64 `json:"id"`
 	} `json:"chat"`
+	// 被回覆的那則訊息（family-onboarding 改名流程比對 message_id）
+	ReplyToMessage *struct {
+		MessageID int `json:"message_id"`
+	} `json:"reply_to_message"`
 	Text  string `json:"text"`
 	Photo []struct {
 		FileID       string `json:"file_id"`
@@ -92,11 +102,6 @@ type telegramMessage struct {
 
 func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 	webhookSecret := os.Getenv("TELEGRAM_WEBHOOK_SECRET")
-	strangerReply := os.Getenv("TELEGRAM_STRANGER_REPLY")
-	if strangerReply == "" {
-		strangerReply = "Hello! I am a private home AI assistant. I don't recognize you, so I can't process your request."
-	}
-
 	return func(c *gin.Context) {
 		body, err := io.ReadAll(c.Request.Body)
 		if err != nil {
@@ -119,6 +124,11 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 
 		// 按鈕點擊：轉成「使用者送出按鈕文字」的一般文字訊息，走下方同一條流程
 		if payload.Message == nil && payload.CallbackQuery != nil {
+			// family-onboarding：admin 的陌生人處置按鈕（kn:）由 gateway 直接處理，不進 brain。
+			if HandleKnockCallback(db, payload.CallbackQuery) || HandleMemberCallback(db, payload.CallbackQuery) {
+				c.JSON(http.StatusOK, gin.H{"status": "knock_callback"})
+				return
+			}
 			msg, ok := callbackToMessage(c.Request.Context(), db, payload.CallbackQuery)
 			if !ok {
 				c.JSON(http.StatusOK, gin.H{"status": "callback_ignored"})
@@ -143,21 +153,41 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 			chatIDStr).Scan(&userID, &role)
 
 		if err != nil || role == "stranger" {
-			// Stranger handling
+			// Stranger handling（family-onboarding）：upsert knock、即時通知 admin；只在首次敲門回一句話。
 			log.Printf("Stranger/Unauthorized chat_id: %s", chatIDStr)
-
-			// Log to stranger_knocks
-			msgExcerpt := payload.Message.Text
-			if len(msgExcerpt) > 100 {
-				msgExcerpt = msgExcerpt[:100] + "..."
+			from := payload.Message.From
+			first := RecordStranger(c.Request.Context(), db, StrangerKnock{
+				Platform:    "telegram",
+				ExternalID:  chatIDStr,
+				DisplayName: strings.TrimSpace(from.FirstName + " " + from.LastName),
+				Profile: map[string]any{
+					"username": from.Username,
+					"language": from.LanguageCode,
+				},
+				Text: firstNonEmpty(payload.Message.Text, payload.Message.Caption, "（非文字訊息）"),
+			})
+			if first {
+				messenger.SendReply(db, "telegram", chatIDStr, strangerReplyText("telegram"))
 			}
-			_, _ = db.Exec(c.Request.Context(),
-				"INSERT INTO stranger_knocks (platform, external_id, first_message) VALUES ($1, $2, $3)",
-				"telegram", chatIDStr, msgExcerpt)
-
-			messenger.SendReply(db, "telegram", chatIDStr, strangerReply)
 			c.JSON(http.StatusOK, gin.H{"status": "stranger_handled"})
 			return
+		}
+
+		// admin 帳號關係管理（不進 brain）：等待中的改名輸入、回覆「已新增」改名、/members
+		if role == "admin" && payload.Message.Text != "" {
+			ctx := c.Request.Context()
+			text := strings.TrimSpace(payload.Message.Text)
+			handled := HandleAdminAwaitedInput(ctx, db, chatIDStr, text) ||
+				(payload.Message.ReplyToMessage != nil &&
+					HandleAdminRenameReply(ctx, db, chatIDStr, payload.Message.ReplyToMessage.MessageID, text))
+			if !handled && (text == "/members" || strings.HasPrefix(text, "/members@")) {
+				HandleMembersCommand(ctx, db, chatIDStr)
+				handled = true
+			}
+			if handled {
+				c.JSON(http.StatusOK, gin.H{"status": "admin_handled"})
+				return
+			}
 		}
 
 		// 即時回饋：單次輸入中指示（約 5 秒），覆蓋附件下載空窗；
@@ -505,4 +535,13 @@ func callbackToMessage(ctx context.Context, db *pgxpool.Pool, cq *telegramCallba
 	msg.From.ID = cq.From.ID
 	msg.Chat.ID = chatID
 	return msg, true
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
