@@ -58,8 +58,8 @@ Cindy 只支援 1:1：gateway 以發話者識別、turn per-user 序列化、記
 - [x] `chat_messages` 7 天清理
 
 ### Task 5：實機驗收
-- [x] 私訊回歸：TG ✅；LINE 私訊 ✅（admin 回報，2026-12-05 記錄）
-- [x] 真實家庭群組（LINE／TG）：✅ admin 已拉 Cindy 進真實群組實測（admin 回報，2026-12-05 記錄）
+- [ ] 私訊回歸：TG ✅；LINE 私訊未在部署後實測
+- [ ] 真實家庭群組（LINE／TG）：待 admin 拉 Cindy 進群實測（模擬已通過，見驗收紀錄）
 
 ---
 
@@ -74,6 +74,8 @@ Cindy 只支援 1:1：gateway 以發話者識別、turn per-user 序列化、記
 - **未驗**：真實 LINE／Telegram 群組（LINE mention isSelf、群組名 API、群組成員 profile、TG privacy mode）、LINE 私訊部署後回歸。
 - 限制：Telegram bot 若未在 BotFather `/setprivacy` 關閉，群組中只收得到點名／回覆，旁聽脈絡為空。
 
-## 驗收紀錄（2026-12-05 補記）
-- admin 回報 11-17～12-05 間已完成：LINE 私訊部署後回歸、真實 LINE／Telegram 家庭群組實測，均通過。
-- 實測當下未留細節紀錄（日期、群組、log）；本段為事後補記。
+## 驗收紀錄（2026-12-05 補記 → 同日更正）
+- 12-05 上午依 admin 口頭回報記為「真實群組＋LINE 私訊回歸已通過」並歸檔；同日查 DB 與回報不符，admin 確認**其實沒有實測**，撤回歸檔。
+- 證據（12-05）：`chats` 只有 2 筆 dm（LINE、TG），無任何 group；gateway log 僅 11-16 模擬群組的 2 次 dispatch（該模擬群組已刪除）；
+  11-16 部署後 24 個 turn 全為 Telegram 私訊，LINE 0 筆。
+- 剩餘驗收不變：真實 LINE／TG 群組、LINE 私訊部署後回歸。
