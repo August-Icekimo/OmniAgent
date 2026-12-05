@@ -58,8 +58,8 @@ Cindy 只支援 1:1：gateway 以發話者識別、turn per-user 序列化、記
 - [x] `chat_messages` 7 天清理
 
 ### Task 5：實機驗收
-- [ ] 私訊回歸：TG ✅；LINE 私訊未在部署後實測
-- [ ] 真實家庭群組（LINE／TG）：待 admin 拉 Cindy 進群實測（模擬已通過，見驗收紀錄）
+- [x] 私訊回歸：TG ✅；LINE 私訊 ✅（admin 回報，2026-12-05 記錄）
+- [x] 真實家庭群組（LINE／TG）：✅ admin 已拉 Cindy 進真實群組實測（admin 回報，2026-12-05 記錄）
 
 ---
 
@@ -73,3 +73,7 @@ Cindy 只支援 1:1：gateway 以發話者識別、turn per-user 序列化、記
 - 私訊隱私：admin 私訊問「明天中午的午餐計畫」→「不知道。」（群組內容未進私訊）。第一次問時模型被前一輪懸而未答的「修改成員」帶偏，非隔離問題。
 - **未驗**：真實 LINE／Telegram 群組（LINE mention isSelf、群組名 API、群組成員 profile、TG privacy mode）、LINE 私訊部署後回歸。
 - 限制：Telegram bot 若未在 BotFather `/setprivacy` 關閉，群組中只收得到點名／回覆，旁聽脈絡為空。
+
+## 驗收紀錄（2026-12-05 補記）
+- admin 回報 11-17～12-05 間已完成：LINE 私訊部署後回歸、真實 LINE／Telegram 家庭群組實測，均通過。
+- 實測當下未留細節紀錄（日期、群組、log）；本段為事後補記。
