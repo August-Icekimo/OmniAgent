@@ -1,6 +1,6 @@
 ---
 slug: model-config-single-source
-status: in-sprint
+status: in-progress
 domain: llm
 size: S
 priority: P1
