@@ -90,4 +90,8 @@ Cindy 只支援 1:1：gateway 以發話者識別、turn per-user 序列化、記
   （訪客不行，避免替 admin 同意暫停中的工具呼叫；同意詞與 `brain/agent/confirm.py` 一致，Go 單元測試 `TestIsConfirmReply`）；
   brain `confirm.py` 比對前去掉 `@提及` 與「Cindy」。TG inline 按鈕走 `callbackToMessage` → 同一 `groupGate`，一併涵蓋。
 - 14:58:33 部署後 admin 在群組回「好」（未點名）→ turn dispatch、pending 消耗、Gemini 分析 10s、14:59:01 投遞到群組（28s，reply token）。
-- **仍未驗**：群組 push 投遞（turn 超過 reply token 50s 有效期才會改 push，本次 28s 未觸發）；LINE 私訊部署後回歸；Telegram 真實群組。
+- 17:06:12 群組點名一個長任務 → turn `ac14cd90` 53s 後 delivered（超過 reply token 50s 有效期）。gateway log 只有 dispatch，
+  無 `delivered batch via reply token`、無 `reply token rejected`、無 `push send failed` → 依 `messenger.go` 投遞邏輯只可能是 **push 成功**
+  （push 成功路徑不寫 log，屬間接佐證；admin 確認群組有收到）。**群組 push 投遞 ✅。**
+- **仍未驗**：LINE 私訊部署後回歸；Telegram 真實群組。
+- 小改進候選：`sendLinePushMessages` 成功時補一行 log（目前 push 成功無痕，驗收只能靠排除法）。
