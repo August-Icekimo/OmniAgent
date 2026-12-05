@@ -23,8 +23,12 @@ _CANCEL = {"取消", "不要", "不用", "不用了", "算了", "no", "n", "canc
 _STRIP_RE = re.compile(r"[\s\W_]+", re.UNICODE)
 
 
+# 群組裡回確認要點名才過得了 gateway：「@OmniAgent_Cindy 好」「Cindy 好」→ 先去掉 @提及與名字再比對
+_ADDRESS_RE = re.compile(r"@\S+|cindy", re.IGNORECASE)
+
+
 def _normalize(text: str | None) -> str:
-    return _STRIP_RE.sub("", (text or "")).lower()
+    return _STRIP_RE.sub("", _ADDRESS_RE.sub("", text or "")).lower()
 
 
 def is_affirmative(text: str | None) -> bool:

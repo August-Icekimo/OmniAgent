@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"omni-agent/gateway/internal/messenger"
 	"omni-agent/gateway/internal/model"
@@ -147,6 +148,13 @@ func groupGate(ctx context.Context, db *pgxpool.Pool, platform, groupExt string,
 			ON CONFLICT (chat_id, user_id) DO UPDATE SET last_seen_at = NOW()`, chatID, uid)
 	}
 
+	// 確認往返：Cindy 在群組問「要繼續嗎？（回「好」繼續）」後，成員直接回「好」／按 Quick Reply 按鈕
+	// 不會點名 → 原本被當旁聽丟掉，確認永遠完成不了。群組有 pending 確認時，已綁定成員的同意／取消詞視同點名。
+	// 訪客不行：避免訪客替 admin 同意暫停中的工具呼叫。
+	if !addressed && cc.SenderUserID != uuid.Nil && isConfirmReply(text) && hasPendingConfirm(ctx, db, chatID) {
+		addressed = true
+	}
+
 	if !addressed {
 		var sid any
 		if cc.SenderUserID != uuid.Nil {
@@ -178,6 +186,31 @@ func groupGate(ctx context.Context, db *pgxpool.Pool, platform, groupExt string,
 		}
 	}
 	return cc, true
+}
+
+// confirmWords 須與 brain/agent/confirm.py 的 _AFFIRMATIVE ∪ _CANCEL 一致（整句比對，去空白標點、不分大小寫）。
+var confirmWords = map[string]bool{
+	"好": true, "好的": true, "好啊": true, "好喔": true, "可以": true, "確認": true, "繼續": true,
+	"yes": true, "y": true, "ok": true, "okay": true, "go": true,
+	"取消": true, "不要": true, "不用": true, "不用了": true, "算了": true, "no": true, "n": true, "cancel": true,
+}
+
+// isConfirmReply：整句（只留文字與數字、小寫）等於同意／取消詞。
+func isConfirmReply(text string) bool {
+	var b strings.Builder
+	for _, r := range strings.ToLower(text) {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
+	}
+	return confirmWords[b.String()]
+}
+
+// hasPendingConfirm：brain 的群組確認鍵（main.py _confirm_key）是否存在。
+func hasPendingConfirm(ctx context.Context, db *pgxpool.Pool, chatID uuid.UUID) bool {
+	var one int
+	return db.QueryRow(ctx, "SELECT 1 FROM home_context WHERE key = $1",
+		"confirm:pending:chat:"+chatID.String()).Scan(&one) == nil
 }
 
 var cindyNameRe = regexp.MustCompile(`(?i)cindy`)
