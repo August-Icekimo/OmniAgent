@@ -79,3 +79,15 @@ Cindy 只支援 1:1：gateway 以發話者識別、turn per-user 序列化、記
 - 證據（12-05）：`chats` 只有 2 筆 dm（LINE、TG），無任何 group；gateway log 僅 11-16 模擬群組的 2 次 dispatch（該模擬群組已刪除）；
   11-16 部署後 24 個 turn 全為 Telegram 私訊，LINE 0 筆。
 - 剩餘驗收不變：真實 LINE／TG 群組、LINE 私訊部署後回歸。
+
+## 驗收紀錄（2026-12-05 真實 LINE 群組）
+- 14:26 admin 拉 Cindy 進 LINE 群組「Family Group」→ gateway 建 `chats`（kind=group、title 由群組名 API 取得）、admin 收到啟用按鈕並啟用。
+- 14:29 `@OmniAgent_Cindy 自我介紹…` → LINE mention `isSelf` 判定點名、turn 以群組為單位、reply token 投遞到群組（15s）。
+- 14:32 `@OmniAgent_Cindy <YouTube 連結>`（12 分 58 秒）→ Cindy 在群組問「超過 6 分鐘，要繼續嗎？（回「好」繼續）」。
+- **發現 bug**：admin 回「好」未點名 → gateway 只寫 `chat_messages`（旁聽），確認永遠到不了 brain；Quick Reply 按鈕送出的「好」同樣沒點名；
+  若改回「@OmniAgent_Cindy 好」，brain 整句比對失敗（`omniagentcindy好`）且 pending 已先被刪 → 確認流程在群組內不可能完成。
+- **修正**：gateway `groupGate` —— 群組有 pending 確認（`home_context` 的 `confirm:pending:chat:<id>`）時，**已綁定成員**的同意／取消詞視同點名
+  （訪客不行，避免替 admin 同意暫停中的工具呼叫；同意詞與 `brain/agent/confirm.py` 一致，Go 單元測試 `TestIsConfirmReply`）；
+  brain `confirm.py` 比對前去掉 `@提及` 與「Cindy」。TG inline 按鈕走 `callbackToMessage` → 同一 `groupGate`，一併涵蓋。
+- 14:58:33 部署後 admin 在群組回「好」（未點名）→ turn dispatch、pending 消耗、Gemini 分析 10s、14:59:01 投遞到群組（28s，reply token）。
+- **仍未驗**：群組 push 投遞（turn 超過 reply token 50s 有效期才會改 push，本次 28s 未觸發）；LINE 私訊部署後回歸；Telegram 真實群組。
