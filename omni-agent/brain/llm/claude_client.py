@@ -47,7 +47,8 @@ def _to_anthropic_messages(messages: list[Message]) -> list[dict]:
 class ClaudeClient(ModelClient):
     """Anthropic Claude 客戶端，支援 prompt caching。"""
 
-    def __init__(self, model: str = "claude-sonnet-4-6"):
+    def __init__(self, model: str):
+        # model 來自 routing_config.json（唯一來源），不留預設值
         self._client = anthropic.AsyncAnthropic(
             api_key=os.environ["ANTHROPIC_API_KEY"],
         )
@@ -58,7 +59,7 @@ class ClaudeClient(ModelClient):
         messages: list[Message],
         *,
         system_prompt: str | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = 0.7,
         max_tokens: int = 4096,
         tools: list[ToolSpec] | None = None,
         tool_choice: str = "auto",
@@ -71,9 +72,11 @@ class ClaudeClient(ModelClient):
         kwargs: dict = {
             "model": model or self._model,
             "max_tokens": max_tokens,
-            "temperature": temperature,
             "messages": _to_anthropic_messages(messages),
         }
+        # None = routing_config 宣告此 model 不收 temperature（supports_temperature: false）
+        if temperature is not None:
+            kwargs["temperature"] = temperature
 
         if tools:
             kwargs["tools"] = [

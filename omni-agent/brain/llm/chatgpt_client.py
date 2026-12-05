@@ -211,9 +211,9 @@ def _parse_items(items: list[dict]) -> tuple[str, list[ToolCall]]:
 class ChatGPTClient(ModelClient):
     """ChatGPT Plus（Sign in with ChatGPT）客戶端。"""
 
-    def __init__(self, model: str | None = None, credentials_path: str | None = None):
-        # 預設值須與 routing_config.json providers.chatgpt.model 一致（preflight 會同時檢查兩者）
-        self._model = model or "gpt-6.1-sol"
+    def __init__(self, model: str, credentials_path: str | None = None):
+        # model 來自 routing_config.json（唯一來源），不留預設值
+        self._model = model
         self._tokens = _TokenStore(credentials_path or os.environ["SIWC_CREDENTIALS"])
 
     def _client(self, token: str) -> AsyncOpenAI:
@@ -225,7 +225,7 @@ class ChatGPTClient(ModelClient):
         messages: list[Message],
         *,
         system_prompt: str | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = 0.7,
         max_tokens: int = 4096,
         tools: list[ToolSpec] | None = None,
         tool_choice: str = "auto",

@@ -82,7 +82,7 @@ class ModelClient(ABC):
         messages: list[Message],
         *,
         system_prompt: str | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = 0.7,
         max_tokens: int = 4096,
         tools: list[ToolSpec] | None = None,
         tool_choice: str = "auto",

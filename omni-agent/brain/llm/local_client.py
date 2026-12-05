@@ -148,15 +148,15 @@ class LocalClient(ModelClient):
 
     def __init__(
         self,
-        model: str | None = None,
+        model: str,
         base_url: str | None = None,
         thinking_budget: int = -1,
     ):
         self._base_url = base_url or os.environ.get(
             "MLX_BASE_URL", "http://100.88.136.117:8000/v1"
         )
-        # 預設值須與 routing_config.json / .env.example 一致（rapid-mlx /v1/models 實際服務 id）
-        self._model = model or os.environ.get("MLX_MODEL", "gemma-4-26b-4bit")
+        # model 來自 routing_config.json；MLX_MODEL 環境變數可覆寫（llm spec 要求），不留字串預設
+        self._model = os.environ.get("MLX_MODEL") or model
         self._thinking_budget = thinking_budget
         self._client = AsyncOpenAI(
             base_url=self._base_url,
@@ -169,7 +169,7 @@ class LocalClient(ModelClient):
         messages: list[Message],
         *,
         system_prompt: str | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = 0.7,
         max_tokens: int = 512,
         thinking_budget: int | None = None,
         tools: list[ToolSpec] | None = None,
@@ -190,10 +190,11 @@ class LocalClient(ModelClient):
         kwargs = dict(
             model=model or self._model,
             messages=oai_messages,
-            temperature=temperature,
             max_tokens=max_tokens,
             extra_body=extra,
         )
+        if temperature is not None:  # None = supports_temperature: false
+            kwargs["temperature"] = temperature
         oai_tools = _tools_to_openai(tools)
         if oai_tools:
             kwargs["tools"] = oai_tools

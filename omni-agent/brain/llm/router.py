@@ -285,6 +285,8 @@ class ModelRouter:
             provider_config = self._config.get("providers", {}).get(target, {})
             target_model = provider_config.get("model")
             target_thinking_budget = thinking_budget if thinking_budget is not None else provider_config.get("thinking_budget", -1)
+            # 能力旗標：部分 model 拒收 temperature（例：claude-sonnet-5、ChatGPT SIWC 會回 400）→ 傳 None，client 不送
+            target_temperature = temperature if provider_config.get("supports_temperature", True) else None
             # provider config 為上限；呼叫端明確指定時取兩者較小值（如貼圖感知收緊輸出）
             config_max_tokens = provider_config.get("max_tokens")
             if max_tokens is not None:
@@ -306,7 +308,7 @@ class ModelRouter:
                     response = await client.chat(
                         messages,
                         system_prompt=system_prompt,
-                        temperature=temperature,
+                        temperature=target_temperature,
                         max_tokens=target_max_tokens,
                         thinking_budget=target_thinking_budget,
                         tools=tools,
@@ -318,7 +320,7 @@ class ModelRouter:
                     response = await client.chat(
                         messages,
                         system_prompt=system_prompt,
-                        temperature=temperature,
+                        temperature=target_temperature,
                         max_tokens=target_max_tokens,
                         tools=tools,
                         tool_choice=tool_choice,
@@ -384,20 +386,21 @@ def create_default_router() -> ModelRouter:
     router = ModelRouter()
     config = load_routing_config()
 
+    providers = config["providers"]
+
     if os.environ.get("ANTHROPIC_API_KEY"):
-        router.register(ClaudeClient())
+        router.register(ClaudeClient(model=providers["claude"]["model"]))
         logger.info("Claude provider enabled")
 
     if os.environ.get("GEMINI_API_KEY"):
-        router.register(GeminiClient())
+        router.register(GeminiClient(model=providers["gemini"]["model"]))
         logger.info("Gemini API Key provider enabled")
 
     # ChatGPT Plus（Sign in with ChatGPT）：憑證檔由主機 scripts/siwc_login.py 產生並掛入容器，
     # 檔案存在才註冊（未登入的環境不受影響）
     siwc_path = os.environ.get("SIWC_CREDENTIALS")
     if siwc_path and os.path.exists(siwc_path):
-        chatgpt_config = config.get("providers", {}).get("chatgpt", {})
-        router.register(ChatGPTClient(model=chatgpt_config.get("model")))
+        router.register(ChatGPTClient(model=providers["chatgpt"]["model"]))
         logger.info("ChatGPT (SIWC) provider enabled")
 
     if os.environ.get("MLX_BASE_URL"):
@@ -405,8 +408,9 @@ def create_default_router() -> ModelRouter:
         if is_test:
             logger.info("Local MLX provider disabled in test mode")
         else:
-            local_config = config.get("providers", {}).get("local", {})
+            local_config = providers["local"]
             client = LocalClient(
+                model=local_config["model"],
                 thinking_budget=local_config.get("thinking_budget", -1),
             )
             router.register(client)

@@ -9,15 +9,18 @@ from google.genai import types as genai_types
 
 logger = logging.getLogger("brain.memory.long_term")
 
-# Gemini Embedding model — native output is 3072, we truncate to 768
-# to fit within pgvector HNSW index limit (max 2000 dims).
-EMBEDDING_MODEL = "gemini-embedding-001"
+from config.config_loader import get_embedding_model
+
+# Embedding model 來自 routing_config.json 的 embedding.model。
+# 原生輸出 3072 維，截為 768 以符合 pgvector HNSW index 上限（2000 維）。
+# 注意：更換 embedding model 需重新 embed 既有記憶（向量空間不相容）。
 EMBEDDING_DIMS = 768
 
 
 class LongTermMemory:
     def __init__(self, pool: asyncpg.Pool, router=None):
         self.pool = pool
+        self._embedding_model = get_embedding_model()
         self.router = router
         api_key = os.getenv("GEMINI_API_KEY")
         if api_key:
@@ -34,7 +37,7 @@ class LongTermMemory:
 
         try:
             result = self._genai_client.models.embed_content(
-                model=EMBEDDING_MODEL,
+                model=self._embedding_model,
                 contents=text,
                 config=genai_types.EmbedContentConfig(
                     output_dimensionality=EMBEDDING_DIMS,

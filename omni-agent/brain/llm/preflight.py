@@ -21,13 +21,6 @@ from .base import CHECK_MODEL_TIMEOUT, ModelIdMismatch
 logger = logging.getLogger("brain.llm.preflight")
 
 CONFIG_FILE = "brain/config/routing_config.json"
-# client 建構子預設值所在檔案（來源標示用）
-_CLIENT_FILES = {
-    "claude": "brain/llm/claude_client.py",
-    "gemini": "brain/llm/gemini_client.py",
-    "local": "brain/llm/local_client.py",
-    "chatgpt": "brain/llm/chatgpt_client.py",
-}
 
 
 @dataclass
@@ -64,8 +57,13 @@ def collect_targets(router, config: dict) -> list[PreflightResult]:
         add(name, cfg.get("model"), f"{CONFIG_FILE}:providers.{name}.model")
         add(name, cfg.get("upgrade_model"),
             f"{CONFIG_FILE}:providers.{name}.upgrade_model", unused=True)
-        add(name, client.model_name(),
-            f"{_CLIENT_FILES.get(name, type(client).__name__)}:__init__ default")
+        # client 實際使用的 id 與 config 不同 → 只可能來自環境變數覆寫（如 MLX_MODEL），另列一筆
+        if client.model_name() != cfg.get("model"):
+            add(name, client.model_name(), f"{type(client).__name__} (env override)")
+
+    # embedding 走 Gemini API
+    if "gemini" in router._clients:
+        add("gemini", (config.get("embedding") or {}).get("model"), f"{CONFIG_FILE}:embedding.model")
 
     return list(targets.values())
 

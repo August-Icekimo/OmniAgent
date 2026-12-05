@@ -53,7 +53,8 @@ def _parse_gemini(response):
 class GeminiClient(ModelClient):
     """Google Gemini 客戶端，支援 context caching。"""
 
-    def __init__(self, model: str = "gemini-2.5-flash"):
+    def __init__(self, model: str):
+        # model 來自 routing_config.json（唯一來源），不留預設值；context cache 也以此 model 建立
         self._client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
         self._model = model
         self._cached_content = None  # 快取 SOUL.md system prompt 用
@@ -96,7 +97,7 @@ class GeminiClient(ModelClient):
         messages: list[Message],
         *,
         system_prompt: str | None = None,
-        temperature: float = 0.7,
+        temperature: float | None = 0.7,
         max_tokens: int = 4096,
         thinking_budget: int | None = None,
         tools: list[ToolSpec] | None = None,

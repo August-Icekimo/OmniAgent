@@ -47,6 +47,9 @@ services:
     volumes:
       - whisper-models:/root/.cache/huggingface
       - ./SOUL.md:/SOUL.md:ro
+      # 路由設定（model id 唯一來源）：換 model = 改 routing_config.json ＋ restart brain，不必 rebuild。
+      # 掛「目錄」而非單檔：vi 等編輯器存檔時寫新檔再 rename，單檔 bind mount 會卡在舊 inode
+      - ./brain/config:/app/config:ro
       - omni-workspace:/workspace
       # 終端機 log 共享 volume：sandbox 寫、brain 讀（並負責 7 天保留期清理，
       # 清理需刪檔故掛 rw；brain 為可信服務，rw 不增實質風險）

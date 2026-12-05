@@ -1,10 +1,11 @@
 {
   "providers": {
     "chatgpt": {
-      "model": "gpt-6.1-sol",
+      "model": "gpt-6.2-sol",
       "enabled": true,
       "skip_in_test": true,
-      "context_length": 1050000
+      "context_length": 1050000,
+      "supports_temperature": false
     },
     "gemini": {
       "model": "gemini-2.5-flash",
@@ -30,6 +31,9 @@
       "max_tokens": 1024,
       "context_length": 131072
     }
+  },
+  "embedding": {
+    "model": "gemini-embedding-001"
   },
   "routing_rules": [
     {
