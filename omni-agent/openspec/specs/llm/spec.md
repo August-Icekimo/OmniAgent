@@ -32,3 +32,19 @@ The system SHALL utilize local LLM resources when available to reduce latency an
 - **THEN** it MUST perform a health check on the local LLM endpoint defined by `MLX_BASE_URL`
 - **AND** only enable the `local` provider if the endpoint is reachable
 - **AND** log the confirmed model name returned by the endpoint
+
+### Requirement: Single Source of Model Configuration
+Every model id used by the Brain (chat providers, upgrade models, embedding) SHALL be defined only in `brain/config/routing_config.json`. Application code MUST NOT carry model id defaults; the only permitted override is the `MLX_MODEL` environment variable for the local provider. The config directory MUST be mounted into the Brain container read-only so that a model change requires only editing the file and restarting the Brain, not rebuilding the image. Per-provider capability flags (e.g. `supports_temperature`, default `true`) SHALL declare request parameters a model rejects, and the router MUST omit those parameters.
+
+#### Scenario: Model change without rebuild
+- **WHEN** the admin edits `providers.<name>.model` in `routing_config.json` and restarts the Brain
+- **THEN** the router and startup preflight MUST use the new id without an image rebuild
+
+#### Scenario: Invalid configuration
+- **WHEN** `routing_config.json` is missing, is not valid JSON, or lacks `providers.<name>.model` or `embedding.model`
+- **THEN** the Brain MUST fail to start with an error naming the file and the offending key or position
+- **AND** MUST NOT fall back to built-in model defaults
+
+#### Scenario: Parameter not supported by model
+- **WHEN** a provider is configured with `supports_temperature: false`
+- **THEN** requests to that provider MUST NOT include a temperature parameter

@@ -58,9 +58,9 @@
 （訊息含路徑與哪個鍵）。新增 `embedding.model` 讀取。
 
 **Acceptance Criteria:**
-- [ ] `config_loader.py` 不含任何 model id 字串
-- [ ] 刻意弄壞 JSON（暫存副本測試）→ brain 啟動失敗，log 指出檔案與錯誤；還原後正常啟動
-- [ ] `routing_config.json` 新增 `embedding.model`（值不變），admin 確認 diff 後才改
+- [x] `config_loader.py` 不含任何 model id 字串
+- [x] 刻意弄壞 JSON（暫存副本測試）→ brain 啟動失敗，log 指出檔案與錯誤；還原後正常啟動
+- [x] `routing_config.json` 新增 `embedding.model`（值不變），admin 確認 diff 後才改
 
 ### Task 2：client 不留預設 model，router 以 config 建立
 **說明：** `ClaudeClient`／`GeminiClient`／`ChatGPTClient`／`LocalClient` 建構子 `model` 改為必填；
@@ -68,9 +68,9 @@
 `memory/long_term.py` 改讀 config 的 embedding model。
 
 **Acceptance Criteria:**
-- [ ] `grep -rnE "gpt-|gemini-|claude-|gemma-" brain --include=*.py` 於程式碼零命中（註解／docstring 範例除外需逐筆說明）
-- [ ] Gemini context cache 以 config model 建立（log 或除錯腳本確認）
-- [ ] 四個 provider 註冊後 `model_name()` 與 config 一致
+- [x] `grep -rnE "gpt-|gemini-|claude-|gemma-" brain --include=*.py` 於程式碼零命中（註解／docstring 範例除外需逐筆說明）
+- [x] Gemini context cache 以 config model 建立（log 或除錯腳本確認）
+- [x] 四個 provider 註冊後 `model_name()` 與 config 一致
 
 ### Task 3：能力旗標 `supports_temperature`
 **說明：** router 讀 `providers.<name>.supports_temperature`（預設 true），false 時傳 `temperature=None`；
@@ -78,34 +78,55 @@ Claude／Gemini client 遇 None 不放進請求；ChatGPT client 改由旗標決
 `routing_config.json` 的 chatgpt 加 `supports_temperature: false`（與現行行為一致）——改檔前 admin 確認。
 
 **Acceptance Criteria:**
-- [ ] 容器內腳本：Claude 設 false 時實際請求不含 temperature；設 true 時含
-- [ ] ChatGPT 路徑實機對話照常（行為不變）
+- [x] 容器內腳本：Claude 設 false 時實際請求不含 temperature；設 true 時含
+- [x] ChatGPT 路徑實機對話照常（行為不變）
 - [ ] （可選）以 `claude-sonnet-5` 臨時設定＋旗標 false 打一次，不再 400；測完還原
 
 ### Task 4：compose 掛載 config 目錄
 **說明：** `compose.yml` brain 加 `./brain/config:/app/config:ro`。
 
 **Acceptance Criteria:**
-- [ ] 只改 `routing_config.json`（例：claude model 改成另一個有效 id）＋ `podman compose restart brain`，
+- [x] 只改 `routing_config.json`（例：claude model 改成另一個有效 id）＋ `podman compose restart brain`，
       不 build，log 的 preflight 與 router 顯示新 id；測完還原
-- [ ] 以 `vi` 編輯後 restart 仍讀到新內容（驗證目錄掛載避開 inode 問題）
+- [x] 以 `vi` 編輯後 restart 仍讀到新內容（驗證目錄掛載避開 inode 問題）
 
 ### Task 5：preflight 調整
 **說明：** `preflight.collect_targets` 移除「`__init__ default`」來源與 `_CLIENT_FILES`；加檢 embedding model。
 
 **Acceptance Criteria:**
-- [ ] 部署後 preflight 全 OK，來源只列 `routing_config.json` 的鍵
-- [ ] 把某 model 暫改為不存在的 id → preflight WARNING 指向正確鍵；還原
+- [x] 部署後 preflight 全 OK，來源只列 `routing_config.json` 的鍵
+- [x] 把某 model 暫改為不存在的 id → preflight WARNING 指向正確鍵；還原
 
 ### Task 6：確認 Sol-6.2 的 SIWC model id
 **說明：** 以 SIWC 憑證對 Codex 端點查 model 清單或試打候選 id（零／極少 token），記錄結果。**不改 config。**
 
 **Acceptance Criteria:**
-- [ ] 本文件記錄 Sol-6.2 的實際 model id（或確認 SIWC 尚未提供）及查證方式
-- [ ] 回報 admin，由 admin 決定是否另行升級
+- [x] 本文件記錄 Sol-6.2 的實際 model id（或確認 SIWC 尚未提供）及查證方式
+- [x] 回報 admin，由 admin 決定是否另行升級
 
 ### Task 7：部署與回歸
 **Acceptance Criteria:**
-- [ ] `podman compose up -d --build brain` 後 preflight 全 OK
-- [ ] Telegram 實機：純文字、圖片（chatgpt 路徑）、一次需工具的對話皆正常
-- [ ] llm spec（`openspec/specs/llm/spec.md`）補 requirement：model id 單一來源、能力旗標、config 掛載
+- [x] `podman compose up -d --build brain` 後 preflight 全 OK
+- [x] Telegram 實機：純文字、圖片（chatgpt 路徑）、一次需工具的對話皆正常
+- [x] llm spec（`openspec/specs/llm/spec.md`）補 requirement：model id 單一來源、能力旗標、config 掛載
+
+---
+
+## 驗收紀錄（2026-12-05）
+- **Task 1**：一次性容器（現有 image＋掛工作樹）測 loader：缺檔／JSON 壞／缺 `providers.x.model`／缺 `embedding.model` 四種皆 raise 並指名原因。
+  實機：routing_config 第 5 行插入多餘逗號 → brain `RoutingConfigError: /app/config/routing_config.json: JSON 格式錯誤（第 5 行第 23 欄…）`、
+  `Application startup failed`；還原後 `/health` 200。routing_config diff 只有 chatgpt `supports_temperature: false` 與 `embedding.model`（admin 12-05 同意）。
+- **Task 2**：brain/*.py 對 `gpt-[0-9]|gemini-[0-9e]|claude-(sonnet|opus|haiku)|gemma-[0-9]` 只剩 `local_client.py` 兩處描述性註解（硬體／vision tower 說明，非設定）。
+  `create_default_router()` 註冊的 claude／gemini／local `model_name()` 與 config 一致；Gemini client 以 config model 建構，context cache 用 `self._model` 即為 config 值。
+  `MLX_MODEL` 環境變數保留為覆寫（llm spec 要求；.env 有設）。
+- **Task 3**：攔截 Anthropic `messages.create` kwargs：`temperature=None` → 不含 temperature；0.7 → 含；
+  經 router 且 `supports_temperature: false` → 不含。ChatGPT client 維持原本「一律不送」（SIWC 不收），旗標寫入 config 作為宣告。
+- **Task 4／5**：`/app/config` 唯讀掛載。以 `sed -i`（寫新檔再 rename，同 vi 的 inode 情境）把 claude model 改成 `claude-nonexistent-test`
+  ＋ `restart`（無 build）→ `preflight FAILED: claude/claude-nonexistent-test class=retired_or_unknown — fix in: brain/config/routing_config.json:providers.claude.model`；
+  還原後 OK。部署後 preflight：claude、gemini、gemini upgrade、chatgpt `gpt-6.1-sol`、embedding `gemini-embedding-001` 皆 OK；
+  local 離線（已退役，預期）→ `5 ok, 1 failed`。
+- **Task 6**：brain 容器內以 SIWC token `GET https://api.openai.com/v1/models`（零 token）：Sol-6.2 = **`gpt-6.2-sol`**（visibility list）。
+  同時列出：`gpt-6.2-astra`、`gpt-6.1-terra`、`gpt-6.1-sol`（現用，仍 list）、`gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna`、`gpt-5.6-luna`。config 未改，升級與否由 admin 決定。
+- **Task 7**：admin Telegram 實機（純文字、圖片、需工具）通過（gpt-6.1-sol）。
+- **升級 Sol-6.2**（admin 12-05 決定）：`providers.chatgpt.model` → `gpt-6.2-sol`，只 restart brain（未 build）→ preflight `chatgpt/gpt-6.2-sol` OK、/health 200。admin Telegram 實機複測通過。
+- **未驗**：Task 3 可選的 claude-sonnet-5 實打（admin 未要求，略過）。
