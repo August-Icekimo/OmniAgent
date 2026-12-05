@@ -239,6 +239,16 @@ functionResponse 回填 → gemini 依工具結果產出最終回覆（「沒有
   Gemini 花費可忽略（28 天 NT$8.33）→ auto-reload 不需開。花費面無阻礙；剩 ChatGPT Plus 額度餘裕待確認。
 - 下次紀錄：2026-11-19（或於 Task 6 決定時一併結案）。
 
+**#4 — 2026-12-05（原訂 11-19，遲 16 天；範圍 11-15～12-05，Task 6 決策時補記）**
+
+- turns：30 筆全數 delivered（0 failed／cancelled／undeliverable）；延遲 p50 49.5s、max 119s（與 #3 持平）。
+  活躍日 15 天（11-16 部署日 10 筆，其餘每日 1–4 筆）。**仍只有 admin 一人、一個 chat（Telegram 私訊）**——家人帳號 11-16 可綁定後尚無流量。
+- `llm_usage`：chatgpt/gpt-6.1-sol 117 次（1 failed APIError，單次 p50 4.9s，in ≈1.28M／out ≈34k tokens）；
+  chatgpt/gpt-6.2-sol 5 次（12-05 升級後，0 failed）；gemini 3 次；claude 1 次。**429 額度錯誤 0。**
+- fallback 1 次（11-29 17:38，`image_ocr_eval`）：chatgpt APIError → gemini ClientError → claude 成功（1.1s）。鏈有效，未影響 turn。
+- local：0 次呼叫、0 次 `/provider local`（brain log 11-15 起）。
+- 花費：gemini 3 次、claude 1 次，量級可忽略；ChatGPT 走 Plus。
+
 ### Task 5：ChatGPT Plus 接入（Sign in with ChatGPT，主力 provider）
 **說明：** 依官方 OSS／self-hosted 流程（developers.openai.com/siwc/token-sharing-open-source，2026-10-26 讀取）
 把 admin 的 ChatGPT Plus 接成主力 provider。關鍵約束（官方 Preview limitations）：
@@ -334,13 +344,20 @@ brain 重建後 preflight `chatgpt/gpt-6.1-sol` OK。容器內 smoke：純文字
 **Acceptance Criteria:**
 - [ ] 期間 local 未被需要（無 `/provider local` 使用需求、無「雲端做不到而 local 做得到」的案例）
 - [ ] turn 成功率與延遲不劣於預期；月花費在 admin 可接受範圍
-- [ ] 決定「退役」／「延長觀察」／「保留 local 某角色」，寫入本文件；Gemini 是否開 auto-reload 一併決定
+- [x] 決定「退役」／「延長觀察」／「保留 local 某角色」，寫入本文件；Gemini 是否開 auto-reload 一併決定
 - [ ] ChatGPT 主力期間的額度消耗是否影響 admin 個人使用，決定是否需要 per-app 週上限（ChatGPT Settings → Usage）
 
 **額度考量（2026-11-14 補記）：** SIWC 用量計入 Codex 額度；據 admin 所知，OpenAI 未來可能讓 ChatGPT 對話與 Codex 共用額度（未查證）。
 admin 幾乎不用對話、寫程式主力非 Codex，現階段影響小；**家人帳號上線後流量倍增，須重新評估額度是否足夠**。
 撞到上限時回 429 `subscription_sharing_usage_limit_exceeded`，`chatgpt_client` 不重試、交 router fallback 到 Gemini（成本可忽略，見觀察 #3），
 最差情況為延遲／品質降為 Gemini 水準，不會斷線。SIWC 無剩餘額度 header 或 API，額度狀態只能從 429 次數（`llm_usage.error_type`）間接觀察。
+
+**決定（2026-12-05，admin）：延長觀察。**
+- 理由：觀察期六週的流量全來自 admin 一人；local 0 使用、可靠性無虞，但「家人上線後」的額度與延遲尚無樣本，admin 選擇等真實家人流量再定案。
+- Gemini auto-reload：**不開**（四次觀察花費皆可忽略）。
+- ChatGPT per-app 週上限：**暫不設**；家人有流量後與退役一併重評（看 `llm_usage.error_type` 是否出現 429）。
+- 下次決策時機（建議）：家人帳號有實際流量滿 2 週，或 local 出現第一次被需要的案例，兩者先到者。
+- 期間維持現狀：local 不在路由／fallback 中、仍註冊（`/provider local` 可用）；Task 7／8 不動。
 
 ### Task 7：移除 local provider 程式碼（階段 3，視 Task 6 結論）
 **說明：** 移除 local 及其周邊，含 Gemma 專屬 workaround 與升級路徑（連帶消除 `_perceive_image` bug）。
