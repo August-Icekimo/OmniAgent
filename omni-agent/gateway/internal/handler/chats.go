@@ -35,6 +35,7 @@ type chatCtx struct {
 	SenderUserID uuid.UUID // uuid.Nil = 訪客
 	SenderName   string
 	SenderRole   string // admin / member / guest
+	ConfirmOnly  bool   // 群組：只因 pending 確認＋確認詞才算點名（見 model.StandardMessage.ConfirmOnly）
 }
 
 func (cc *chatCtx) apply(m *model.StandardMessage) {
@@ -43,6 +44,7 @@ func (cc *chatCtx) apply(m *model.StandardMessage) {
 	m.ChatTitle = cc.Title
 	m.SenderName = cc.SenderName
 	m.SenderRole = cc.SenderRole
+	m.ConfirmOnly = cc.ConfirmOnly
 	if cc.SenderUserID != uuid.Nil {
 		m.UserID = cc.SenderUserID.String()
 	} else {
@@ -155,6 +157,7 @@ func groupGate(ctx context.Context, db *pgxpool.Pool, platform, groupExt string,
 	// 訪客不行：避免訪客替 admin 同意暫停中的工具呼叫。
 	if !addressed && cc.SenderUserID != uuid.Nil && isConfirmReply(text) && hasPendingConfirm(ctx, db, chatID) {
 		addressed = true
+		cc.ConfirmOnly = true
 	}
 
 	if !addressed {

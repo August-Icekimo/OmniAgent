@@ -29,8 +29,9 @@ _STRIP_RE = re.compile(r"[\s\W_]+", re.UNICODE)
 
 # 群組裡回確認要點名才過得了 gateway：「@Cindy 好」「Cindy 好」→ 先去掉叫 Cindy 的部分再比對。
 # gateway 已依平台提及位置把點名 Cindy 統一改寫成「@Cindy」；手打的「@OmniAgent_Cindy」也認。
-# 只認完整的 @提及（後面不能接英數底線）：「@alice_cindy」只會去掉 cindy、留下 @，整句就不算確認。
-_ADDRESS_RE = re.compile(r"@(?:omniagent_)?cindy(?![A-Za-z0-9_])|cindy", re.IGNORECASE)
+# @提及必須以 cindy（或 omniagent_cindy）開頭，後面的英數底線一併去掉：手打的「@Cindy_bot 好」「@CindyBot 好」也認。
+# 「@alice_cindy」不是以 cindy 開頭，只會去掉 cindy、留下 @，整句就不算確認。
+_ADDRESS_RE = re.compile(r"@(?:omniagent_)?cindy[A-Za-z0-9_]*|cindy", re.IGNORECASE)
 
 # 帶問號是在反問（「好？」「取消？」）；去掉 Cindy 之後還有 @ 是在叫別人（「@老公 好」「@❤️ 好」）。
 # 兩者都不算回覆確認。須與 gateway chats.go isConfirmReply 一致。

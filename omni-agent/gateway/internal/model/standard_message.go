@@ -25,6 +25,9 @@ type StandardMessage struct {
 	ChatTitle  string `json:"chat_title,omitempty"` // 群組名
 	SenderName string `json:"sender_name,omitempty"`
 	SenderRole string `json:"sender_role,omitempty"` // admin / member / guest
+	// ConfirmOnly：群組裡沒點名 Cindy，只因該群組有 pending 確認、且整句是確認詞才放行（chats.go groupGate）。
+	// brain 若發現 pending 已不在（被別人先回掉、剛好逾時），整個 turn 都是這種訊息時就靜默收尾，不讓閒聊的「好」變成對 Cindy 說話。
+	ConfirmOnly bool `json:"confirm_only,omitempty"`
 
 	// LINE 專用：Reply API 免費但 token 單次使用、約 60 秒過期。
 	// token 隨訊息過 message_queue，送出前由 messenger 檢查 TTL。

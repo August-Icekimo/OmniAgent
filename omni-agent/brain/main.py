@@ -171,6 +171,8 @@ class StandardMessage(BaseModel):
     chat_kind: str | None = None
     sender_name: str | None = None
     sender_role: str | None = None
+    # 群組：沒點名、只因 pending 確認＋確認詞被 gateway 放行（見 gateway model.StandardMessage.ConfirmOnly）
+    confirm_only: bool = False
 
 
 class BrainResponse(BaseModel):
@@ -1001,6 +1003,13 @@ async def _process_turn_core(req: TurnRequest):
                     confirmation_received = True
                     resume_messages = pdata.get("messages")
                     resume_iterations = pdata.get("tool_iterations", 0)
+
+        # 整個 turn 都是「沒點名、只因 pending 才放行」的確認詞，pending 卻已不在（別人先回掉、剛好逾時）：
+        # 這些本來就是群組閒聊，靜默收尾（空 result → gateway 標 delivered、不送訊息）。
+        if is_group and not confirmation_received and req.messages and all(m.confirm_only for m in req.messages):
+            logger.info(f"confirm-only turn without live pending, dropped silently (turn={turn_id})")
+            await _finish_turn(pool, turn_id, "", status="done")
+            return
 
         # 3. cancel-on-withdrawal：輪詢 turns.cancel_requested（gateway 偵測到撤回時置位）。
         async def cancel_check() -> bool:
