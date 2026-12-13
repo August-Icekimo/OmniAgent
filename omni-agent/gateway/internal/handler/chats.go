@@ -195,8 +195,11 @@ var confirmWords = map[string]bool{
 	"取消": true, "不要": true, "不用": true, "不用了": true, "算了": true, "no": true, "n": true, "cancel": true,
 }
 
-// isConfirmReply：整句（只留文字與數字、小寫）等於同意／取消詞。
+// isConfirmReply：整句（只留文字與數字、小寫）等於同意／取消詞。帶問號（「好？」）是反問，不算。
 func isConfirmReply(text string) bool {
+	if strings.ContainsAny(text, "?？") {
+		return false
+	}
 	var b strings.Builder
 	for _, r := range strings.ToLower(text) {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {

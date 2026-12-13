@@ -27,17 +27,25 @@ _CANCEL = {"取消", "不要", "不用", "不用了", "算了", "no", "n", "canc
 _STRIP_RE = re.compile(r"[\s\W_]+", re.UNICODE)
 
 
-# 群組裡回確認要點名才過得了 gateway：「@OmniAgent_Cindy 好」「Cindy 好」→ 先去掉 @提及與名字再比對
-_ADDRESS_RE = re.compile(r"@\S+|cindy", re.IGNORECASE)
+# 群組裡回確認要點名才過得了 gateway：「@OmniAgent_Cindy 好」「Cindy 好」→ 先去掉叫 Cindy 的部分再比對。
+# 只去掉含 cindy 的 @提及（「@Cindy好」沒空白也行）；「@老公 可以」這種叫別人的不動，整句就不是確認詞。
+_ADDRESS_RE = re.compile(r"(?:@[^\s@]*)?cindy", re.IGNORECASE)
+
+# 帶問號是在反問（「好？」「取消？」），不算回覆確認。須與 gateway chats.go isConfirmReply 一致。
+_QUESTION_MARKS = ("?", "？")
 
 
 def _normalize(text: str | None) -> str:
     return _STRIP_RE.sub("", _ADDRESS_RE.sub("", text or "")).lower()
 
 
+def _is_question(text: str | None) -> bool:
+    return any(q in (text or "") for q in _QUESTION_MARKS)
+
+
 def is_affirmative(text: str | None) -> bool:
-    return _normalize(text) in _AFFIRMATIVE
+    return not _is_question(text) and _normalize(text) in _AFFIRMATIVE
 
 
 def is_cancel(text: str | None) -> bool:
-    return _normalize(text) in _CANCEL
+    return not _is_question(text) and _normalize(text) in _CANCEL
