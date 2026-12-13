@@ -21,7 +21,9 @@ import asyncpg
 import terminal_logs
 
 from llm import Message, Role, create_default_router
-from agent.confirm import CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, is_affirmative, is_cancel
+from agent.confirm import (
+    CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, is_affirmative, is_cancel, is_confirm_question,
+)
 from soul.loader import SoulLoader
 from memory.short_term import ShortTermMemory
 from memory.long_term import LongTermMemory
@@ -820,7 +822,7 @@ async def chat(msg: StandardMessage):
             logger.warning(f"Local STT failed: {stt_result.get('error')}, falling back to Gemini")
 
     # 1. 技能確認回覆：使用者同意後，恢復執行先前暫停的 tool_calls
-    if pool:
+    if pool and not is_confirm_question(msg.text):  # 反問「好？」不消耗 pending
         pdata = await _take_pending_confirm(pool, f"confirm:pending:{msg.user_id}")
         if pdata is not None:
             if is_cancel(msg.text):
@@ -947,10 +949,14 @@ async def _process_turn_core(req: TurnRequest):
         def _tag(m, t: str) -> str:
             return f"[{m.sender_name or '訪客'}] {t}" if is_group and t else t
 
+        # 確認比對用：每則的原文（語音取 STT 轉寫），不含 [名字] 標籤、不併句
+        plain_by_msg: list[tuple] = []
+
         for m in req.messages:
             if m.message_type == "voice" and m.attachment and getattr(app.state, "stt_model", None):
                 stt = await _transcribe_voice_local(m.attachment, app.state.stt_model)
                 if stt.get("success"):
+                    plain_by_msg.append((m, stt["transcript"]))
                     texts.append(_tag(m, stt["transcript"]))
                     stt_echo = f"\n\n(🎙️ 聽寫：{stt['transcript']})"
                     asyncio.create_task(_save_voice_transcript(
@@ -959,6 +965,7 @@ async def _process_turn_core(req: TurnRequest):
                     ))
                     continue
                 logger.warning(f"turn STT failed (turn={turn_id}): {stt.get('error')}")
+            plain_by_msg.append((m, m.text or ""))
             if m.attachment and m.message_type != "voice":
                 # 多模態以 turn 內最後一個附件為準（v1 以文字為主，附件 best-effort）。
                 attachment_model = m.attachment
@@ -977,18 +984,20 @@ async def _process_turn_core(req: TurnRequest):
         resume_messages = None
         resume_iterations = 0
         ckey = _confirm_key(turn_user_id, req.chat_id, req.chat_kind)
-        # 同意／取消判斷用原文（群組的 [名字] 標籤不參與比對）
-        raw_content = "\n".join((m.text or "") for m in req.messages).strip()
-        # 訪客不碰群組的 pending：不能替成員同意／取消，也不消耗掉（留給成員回覆）
+        # 同意／取消只看「最後一則非訪客訊息」的原文：不併句（兩人同回「好」不會變「好好」）、
+        # 不讓同一 burst 裡訪客的「@Cindy 好」借成員的訊息過關。turn 的點名者是訪客時整個不碰 pending
+        # （恢復的 tool_calls 會以點名者身分執行）。
         speaker_is_guest = is_group and speaker is not None and speaker.sender_role == "guest"
-        if pool and not speaker_is_guest:
+        member_texts = [t for m, t in plain_by_msg if m.sender_role != "guest" and t.strip()]
+        confirm_text = member_texts[-1] if member_texts and not speaker_is_guest else None
+        if pool and confirm_text is not None and not is_confirm_question(confirm_text):
             pdata = await _take_pending_confirm(pool, ckey)
             if pdata is not None:
                 # 整句比對（agent/confirm.py）：「不好」「不可以」不再被當成同意
-                if is_cancel(raw_content if is_group else user_content):
+                if is_cancel(confirm_text):
                     await _finish_turn(pool, turn_id, CANCELLED_REPLY, status="done")
                     return
-                if is_affirmative(raw_content if is_group else user_content):
+                if is_affirmative(confirm_text):
                     confirmation_received = True
                     resume_messages = pdata.get("messages")
                     resume_iterations = pdata.get("tool_iterations", 0)
