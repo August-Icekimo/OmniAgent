@@ -12,9 +12,11 @@ import (
 	"fmt"
 	"log"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf16"
 
 	"omni-agent/gateway/internal/messenger"
 	"omni-agent/gateway/internal/model"
@@ -222,6 +224,37 @@ func hasPendingConfirm(ctx context.Context, db *pgxpool.Pool, chatID uuid.UUID) 
 }
 
 var cindyNameRe = regexp.MustCompile(`(?i)cindy`)
+
+// cindyMentionToken：點名 Cindy 的 @提及統一改寫成這個字樣。brain 的 confirm._ADDRESS_RE 會去掉它
+// 再比對確認詞，所以不論 bot 在 LINE／Telegram 顯示成什麼名字（「@辛蒂」「@Omni Agent」）都能確認。
+const cindyMentionToken = "@Cindy"
+
+// mentionSpan：平台給的提及位置，單位是 UTF-16 code unit（LINE mentionee index/length、Telegram entity offset/length）。
+type mentionSpan struct{ Offset, Length int }
+
+// canonicalizeMentions 把 spans 指到的片段換成 cindyMentionToken。requireAt：片段必須以 @ 開頭才換
+// （防平台的位移單位跟預期不同時誤改到別的字）；超出範圍或重疊的 span 略過，原文不動。
+func canonicalizeMentions(text string, spans []mentionSpan, requireAt bool) string {
+	if len(spans) == 0 || text == "" {
+		return text
+	}
+	u := utf16.Encode([]rune(text))
+	sorted := append([]mentionSpan(nil), spans...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].Offset > sorted[j].Offset }) // 由後往前換，前面的位移不變
+	token := utf16.Encode([]rune(cindyMentionToken))
+	end := len(u) + 1
+	for _, sp := range sorted {
+		if sp.Offset < 0 || sp.Length <= 0 || sp.Offset+sp.Length > len(u) || sp.Offset+sp.Length > end {
+			continue
+		}
+		if requireAt && u[sp.Offset] != '@' {
+			continue
+		}
+		u = append(append(append([]uint16(nil), u[:sp.Offset]...), token...), u[sp.Offset+sp.Length:]...)
+		end = sp.Offset
+	}
+	return string(utf16.Decode(u))
+}
 
 // mentionsCindyByName：文字直接叫名字（不分大小寫）。
 func mentionsCindyByName(text string) bool { return cindyNameRe.MatchString(text) }

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"omni-agent/gateway/internal/messenger"
 	"omni-agent/gateway/internal/model"
@@ -177,6 +178,9 @@ func TelegramWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 				c.JSON(http.StatusOK, gin.H{"status": "group_ignored"})
 				return
 			}
+			// 點名 Cindy 的 @提及統一成 @Cindy（brain 比對確認詞前會去掉）
+			m.Text = canonicalizeMentions(m.Text, telegramBotMentionSpans(m.Text, m.Entities), false)
+			m.Caption = canonicalizeMentions(m.Caption, telegramBotMentionSpans(m.Caption, m.CaptionEntities), false)
 			userID, role = cc.SenderUserID, cc.SenderRole
 		} else {
 			err = db.QueryRow(c.Request.Context(),
@@ -609,6 +613,23 @@ func telegramAddressesBot(m *telegramMessage) bool {
 		}
 	}
 	return false
+}
+
+// telegramBotMentionSpans：text 裡點名 bot 的 entity（@bot 的 mention、指向 bot 的 text_mention）。
+func telegramBotMentionSpans(text string, ents []telegramEntity) []mentionSpan {
+	botID, botUser := messenger.TelegramBotInfo()
+	u := utf16.Encode([]rune(text))
+	var spans []mentionSpan
+	for _, e := range ents {
+		switch {
+		case e.Type == "text_mention" && e.User != nil && botID != 0 && e.User.ID == botID:
+			spans = append(spans, mentionSpan{Offset: e.Offset, Length: e.Length})
+		case e.Type == "mention" && botUser != "" && e.Offset >= 0 && e.Length > 0 && e.Offset+e.Length <= len(u) &&
+			strings.EqualFold(string(utf16.Decode(u[e.Offset:e.Offset+e.Length])), "@"+botUser):
+			spans = append(spans, mentionSpan{Offset: e.Offset, Length: e.Length})
+		}
+	}
+	return spans
 }
 
 // telegramPlaceholder：非文字訊息在旁聽脈絡中的佔位描述。

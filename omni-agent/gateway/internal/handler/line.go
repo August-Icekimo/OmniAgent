@@ -41,6 +41,8 @@ type lineWebhookBody struct {
 			Id      string `json:"id"`
 			Mention *struct {
 				Mentionees []struct {
+					Index  int  `json:"index"`
+					Length int  `json:"length"`
 					IsSelf bool `json:"isSelf"`
 				} `json:"mentionees"`
 			} `json:"mention"`
@@ -163,6 +165,16 @@ func LineWebhook(db *pgxpool.Pool) gin.HandlerFunc {
 			// 2. Message Parsing
 			messageType := event.Message.Type
 			text := event.Message.Text
+			if isGroup && event.Message.Mention != nil {
+				// 點名 Cindy 的 @提及統一成 @Cindy（顯示名稱可能不含 Cindy），brain 才認得出「@辛蒂 好」是確認
+				var spans []mentionSpan
+				for _, me := range event.Message.Mention.Mentionees {
+					if me.IsSelf {
+						spans = append(spans, mentionSpan{Offset: me.Index, Length: me.Length})
+					}
+				}
+				text = canonicalizeMentions(text, spans, true)
+			}
 			var attachment *model.Attachment
 
 			switch messageType {
