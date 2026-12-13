@@ -16,8 +16,11 @@ CONFIRM_OPTIONS = [
 
 CANCELLED_REPLY = "好，已取消。"
 
+# pending 逾時後才回「好」（或按「好，繼續」）：明說沒執行，而不是沒反應或當成新話題。
+EXPIRED_REPLY = "這個確認已經過期了（超過 10 分鐘沒回覆），剛剛那個動作沒有執行。需要的話請再跟我說一次。"
+
 # pending 確認的有效期：逾時的 pending 一律作廢（不恢復舊 tool_calls）。
-# 須與 gateway/internal/handler/chats.go 的 confirmPendingTTL 一致。
+# gateway/internal/handler/chats.go 的 confirmNoticeWindow（1 小時）須大於這個值：逾時後到 1 小時內的確認詞會送來，brain 回 EXPIRED_REPLY。
 CONFIRM_PENDING_TTL_SECONDS = 600.0
 
 _AFFIRMATIVE = {"好", "好的", "好啊", "好喔", "可以", "確認", "繼續", "yes", "y", "ok", "okay", "go"}

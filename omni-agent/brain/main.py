@@ -22,7 +22,7 @@ import terminal_logs
 
 from llm import Message, Role, create_default_router
 from agent.confirm import (
-    CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, is_affirmative, is_cancel, is_confirm_question,
+    CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, EXPIRED_REPLY, is_affirmative, is_cancel, is_confirm_question,
 )
 from soul.loader import SoulLoader
 from memory.short_term import ShortTermMemory
@@ -594,11 +594,13 @@ def _confirm_key(user_id: str, chat_id: str | None, chat_kind: str) -> str:
     return f"confirm:pending:{user_id}"
 
 
-async def _take_pending_confirm(pool, key: str) -> dict | None:
-    """原子地取出並刪除 pending 確認；回傳未逾時的 pending，沒有或已逾時則 None。
+async def _take_pending_confirm(pool, key: str) -> tuple[str, dict | None]:
+    """原子地取出並刪除 pending 確認。回傳 (狀態, pending)：狀態為 "none"／"fresh"／"expired"，
+    只有 "fresh" 帶 pending。
 
-    逾時（CONFIRM_PENDING_TTL_SECONDS）的 pending 照樣刪掉但不回傳：避免幾天後一句閒聊的「好」
-    恢復早已過時的 tool_calls。DELETE … RETURNING 也讓兩個並行 turn 不會同時恢復同一個 pending。
+    逾時（CONFIRM_PENDING_TTL_SECONDS）的 pending 照樣刪掉、不恢復：避免很久之後一句「好」恢復早已過時的
+    tool_calls；呼叫端看到 "expired" 且使用者回的是確認詞時回 EXPIRED_REPLY。
+    DELETE … RETURNING 也讓兩個並行 turn 不會同時恢復同一個 pending。
     """
     row = await pool.fetchrow(
         "DELETE FROM home_context WHERE key = $1 "
@@ -606,11 +608,11 @@ async def _take_pending_confirm(pool, key: str) -> dict | None:
         key, CONFIRM_PENDING_TTL_SECONDS,
     )
     if not row:
-        return None
+        return "none", None
     if not row["fresh"]:
         logger.info(f"pending confirm expired, discarded ({key})")
-        return None
-    return json.loads(row["value"])
+        return "expired", None
+    return "fresh", json.loads(row["value"])
 
 
 async def _execute_conversation(
@@ -825,7 +827,13 @@ async def chat(msg: StandardMessage):
 
     # 1. 技能確認回覆：使用者同意後，恢復執行先前暫停的 tool_calls
     if pool and not is_confirm_question(msg.text):  # 反問「好？」不消耗 pending
-        pdata = await _take_pending_confirm(pool, f"confirm:pending:{msg.user_id}")
+        state, pdata = await _take_pending_confirm(pool, f"confirm:pending:{msg.user_id}")
+        if state == "expired" and is_affirmative(msg.text):
+            return BrainResponse(reply_text=EXPIRED_REPLY, model_used="none", provider="none",
+                                 routing_reason="confirmation_expired")
+        if state == "expired" and is_cancel(msg.text):
+            return BrainResponse(reply_text=CANCELLED_REPLY, model_used="none", provider="none",
+                                 routing_reason="confirmation_cancelled")
         if pdata is not None:
             if is_cancel(msg.text):
                 return BrainResponse(reply_text=CANCELLED_REPLY, model_used="none", provider="none",
@@ -993,7 +1001,12 @@ async def _process_turn_core(req: TurnRequest):
         member_texts = [t for m, t in plain_by_msg if m.sender_role != "guest" and t.strip()]
         confirm_text = member_texts[-1] if member_texts and not speaker_is_guest else None
         if pool and confirm_text is not None and not is_confirm_question(confirm_text):
-            pdata = await _take_pending_confirm(pool, ckey)
+            state, pdata = await _take_pending_confirm(pool, ckey)
+            # 逾時後才回確認詞（群組裡按「好，繼續」也是送出「好」）：明說過期、沒執行。取消詞照回已取消（反正沒執行）。
+            if state == "expired" and (is_affirmative(confirm_text) or is_cancel(confirm_text)):
+                reply = EXPIRED_REPLY if is_affirmative(confirm_text) else CANCELLED_REPLY
+                await _finish_turn(pool, turn_id, reply, status="done")
+                return
             if pdata is not None:
                 # 整句比對（agent/confirm.py）：「不好」「不可以」不再被當成同意
                 if is_cancel(confirm_text):
@@ -1004,7 +1017,7 @@ async def _process_turn_core(req: TurnRequest):
                     resume_messages = pdata.get("messages")
                     resume_iterations = pdata.get("tool_iterations", 0)
 
-        # 整個 turn 都是「沒點名、只因 pending 才放行」的確認詞，pending 卻已不在（別人先回掉、剛好逾時）：
+        # 整個 turn 都是「沒點名、只因 pending 才放行」的確認詞，pending 卻已不在（別人先回掉）：
         # 這些本來就是群組閒聊，靜默收尾（空 result → gateway 標 delivered、不送訊息）。
         if is_group and not confirmation_received and req.messages and all(m.confirm_only for m in req.messages):
             logger.info(f"confirm-only turn without live pending, dropped silently (turn={turn_id})")

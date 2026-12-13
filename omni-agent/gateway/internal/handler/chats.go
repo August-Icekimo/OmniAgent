@@ -215,16 +215,18 @@ func isConfirmReply(text string) bool {
 	return confirmWords[b.String()]
 }
 
-// confirmPendingTTL 須與 brain/agent/confirm.py 的 CONFIRM_PENDING_TTL_SECONDS 一致。
-// 逾時的 pending brain 不會恢復，gateway 也就不該再把閒聊的「好」當點名送過去。
-const confirmPendingTTL = 10 * time.Minute
+// confirmNoticeWindow：pending 建立後多久內，群組成員沒點名的確認詞仍送 brain。
+// 前 10 分鐘（brain/agent/confirm.py CONFIRM_PENDING_TTL_SECONDS）brain 真的恢復／取消；
+// 10 分鐘～1 小時 brain 回「確認已過期」（LINE Quick Reply 按鈕送出的就是一般「好」，分不出是按的還是打的）。
+// 超過 1 小時就當閒聊，不再送；brain 那邊這筆舊 pending 留到下次有人點名 Cindy 時清掉。
+const confirmNoticeWindow = time.Hour
 
-// hasPendingConfirm：brain 的群組確認鍵（main.py _confirm_key）是否存在且未逾時。
+// hasPendingConfirm：brain 的群組確認鍵（main.py _confirm_key）是否存在且建立未滿 confirmNoticeWindow。
 func hasPendingConfirm(ctx context.Context, db *pgxpool.Pool, chatID uuid.UUID) bool {
 	var one int
 	return db.QueryRow(ctx,
 		"SELECT 1 FROM home_context WHERE key = $1 AND updated_at > NOW() - make_interval(secs => $2)",
-		"confirm:pending:chat:"+chatID.String(), confirmPendingTTL.Seconds()).Scan(&one) == nil
+		"confirm:pending:chat:"+chatID.String(), confirmNoticeWindow.Seconds()).Scan(&one) == nil
 }
 
 var cindyNameRe = regexp.MustCompile(`(?i)cindy`)
