@@ -206,11 +206,16 @@ func isConfirmReply(text string) bool {
 	return confirmWords[b.String()]
 }
 
-// hasPendingConfirm：brain 的群組確認鍵（main.py _confirm_key）是否存在。
+// confirmPendingTTL 須與 brain/agent/confirm.py 的 CONFIRM_PENDING_TTL_SECONDS 一致。
+// 逾時的 pending brain 不會恢復，gateway 也就不該再把閒聊的「好」當點名送過去。
+const confirmPendingTTL = 10 * time.Minute
+
+// hasPendingConfirm：brain 的群組確認鍵（main.py _confirm_key）是否存在且未逾時。
 func hasPendingConfirm(ctx context.Context, db *pgxpool.Pool, chatID uuid.UUID) bool {
 	var one int
-	return db.QueryRow(ctx, "SELECT 1 FROM home_context WHERE key = $1",
-		"confirm:pending:chat:"+chatID.String()).Scan(&one) == nil
+	return db.QueryRow(ctx,
+		"SELECT 1 FROM home_context WHERE key = $1 AND updated_at > NOW() - make_interval(secs => $2)",
+		"confirm:pending:chat:"+chatID.String(), confirmPendingTTL.Seconds()).Scan(&one) == nil
 }
 
 var cindyNameRe = regexp.MustCompile(`(?i)cindy`)

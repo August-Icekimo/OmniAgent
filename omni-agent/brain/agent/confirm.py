@@ -16,6 +16,10 @@ CONFIRM_OPTIONS = [
 
 CANCELLED_REPLY = "好，已取消。"
 
+# pending 確認的有效期：逾時的 pending 一律作廢（不恢復舊 tool_calls）。
+# 須與 gateway/internal/handler/chats.go 的 confirmPendingTTL 一致。
+CONFIRM_PENDING_TTL_SECONDS = 600.0
+
 _AFFIRMATIVE = {"好", "好的", "好啊", "好喔", "可以", "確認", "繼續", "yes", "y", "ok", "okay", "go"}
 _CANCEL = {"取消", "不要", "不用", "不用了", "算了", "no", "n", "cancel"}
 

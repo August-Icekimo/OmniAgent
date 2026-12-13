@@ -21,7 +21,7 @@ import asyncpg
 import terminal_logs
 
 from llm import Message, Role, create_default_router
-from agent.confirm import CANCELLED_REPLY, is_affirmative, is_cancel
+from agent.confirm import CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, is_affirmative, is_cancel
 from soul.loader import SoulLoader
 from memory.short_term import ShortTermMemory
 from memory.long_term import LongTermMemory
@@ -590,6 +590,25 @@ def _confirm_key(user_id: str, chat_id: str | None, chat_kind: str) -> str:
     return f"confirm:pending:{user_id}"
 
 
+async def _take_pending_confirm(pool, key: str) -> dict | None:
+    """原子地取出並刪除 pending 確認；回傳未逾時的 pending，沒有或已逾時則 None。
+
+    逾時（CONFIRM_PENDING_TTL_SECONDS）的 pending 照樣刪掉但不回傳：避免幾天後一句閒聊的「好」
+    恢復早已過時的 tool_calls。DELETE … RETURNING 也讓兩個並行 turn 不會同時恢復同一個 pending。
+    """
+    row = await pool.fetchrow(
+        "DELETE FROM home_context WHERE key = $1 "
+        "RETURNING value, updated_at > NOW() - make_interval(secs => $2) AS fresh",
+        key, CONFIRM_PENDING_TTL_SECONDS,
+    )
+    if not row:
+        return None
+    if not row["fresh"]:
+        logger.info(f"pending confirm expired, discarded ({key})")
+        return None
+    return json.loads(row["value"])
+
+
 async def _execute_conversation(
     *,
     user_id: str,
@@ -744,7 +763,8 @@ async def _execute_conversation(
     pending_tools = final_state.get("pending_tools")
     if pool and pending_tools:
         await pool.execute(
-            "INSERT INTO home_context (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+            "INSERT INTO home_context (key, value, updated_at) VALUES ($1, $2, NOW()) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()",  # updated_at 供 TTL 判斷
             _confirm_key(user_id, chat_id, chat_kind),
             json.dumps(pending_tools),
         )
@@ -801,15 +821,13 @@ async def chat(msg: StandardMessage):
 
     # 1. 技能確認回覆：使用者同意後，恢復執行先前暫停的 tool_calls
     if pool:
-        pending_check = await pool.fetchrow("SELECT value FROM home_context WHERE key = $1", f"confirm:pending:{msg.user_id}")
-        if pending_check:
-            await pool.execute("DELETE FROM home_context WHERE key = $1", f"confirm:pending:{msg.user_id}")
+        pdata = await _take_pending_confirm(pool, f"confirm:pending:{msg.user_id}")
+        if pdata is not None:
             if is_cancel(msg.text):
                 return BrainResponse(reply_text=CANCELLED_REPLY, model_used="none", provider="none",
                                      routing_reason="confirmation_cancelled")
             if is_affirmative(msg.text):
                 confirmation_received = True
-                pdata = json.loads(pending_check['value'])
                 resume_messages = pdata.get("messages")
                 resume_iterations = pdata.get("tool_iterations", 0)
 
@@ -961,17 +979,17 @@ async def _process_turn_core(req: TurnRequest):
         ckey = _confirm_key(turn_user_id, req.chat_id, req.chat_kind)
         # 同意／取消判斷用原文（群組的 [名字] 標籤不參與比對）
         raw_content = "\n".join((m.text or "") for m in req.messages).strip()
-        if pool:
-            pending_check = await pool.fetchrow("SELECT value FROM home_context WHERE key = $1", ckey)
-            if pending_check:
-                await pool.execute("DELETE FROM home_context WHERE key = $1", ckey)
+        # 訪客不碰群組的 pending：不能替成員同意／取消，也不消耗掉（留給成員回覆）
+        speaker_is_guest = is_group and speaker is not None and speaker.sender_role == "guest"
+        if pool and not speaker_is_guest:
+            pdata = await _take_pending_confirm(pool, ckey)
+            if pdata is not None:
                 # 整句比對（agent/confirm.py）：「不好」「不可以」不再被當成同意
                 if is_cancel(raw_content if is_group else user_content):
                     await _finish_turn(pool, turn_id, CANCELLED_REPLY, status="done")
                     return
                 if is_affirmative(raw_content if is_group else user_content):
                     confirmation_received = True
-                    pdata = json.loads(pending_check["value"])
                     resume_messages = pdata.get("messages")
                     resume_iterations = pdata.get("tool_iterations", 0)
 
