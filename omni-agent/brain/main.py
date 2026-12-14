@@ -22,7 +22,7 @@ import terminal_logs
 
 from llm import Message, Role, create_default_router
 from agent.confirm import (
-    CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, EXPIRED_REPLY, is_affirmative, is_cancel, is_confirm_question,
+    ADMIN_ONLY_CONFIRM_REPLY, CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, EXPIRED_REPLY, is_affirmative, is_cancel, is_confirm_question,
 )
 from soul.loader import SoulLoader
 from memory.short_term import ShortTermMemory
@@ -595,25 +595,34 @@ def _confirm_key(user_id: str, chat_id: str | None, chat_kind: str) -> str:
     return f"confirm:pending:{user_id}"
 
 
-async def _take_pending_confirm(pool, key: str) -> tuple[str, dict | None]:
-    """原子地取出並刪除 pending 確認。回傳 (狀態, pending)：狀態為 "none"／"fresh"／"expired"，
+async def _take_pending_confirm(pool, key: str, speaker_role: str | None = None) -> tuple[str, dict | None]:
+    """原子地取出並刪除 pending 確認。回傳 (狀態, pending)：狀態為 "none"／"fresh"／"expired"／"admin_only"，
     只有 "fresh" 帶 pending。
 
     逾時（CONFIRM_PENDING_TTL_SECONDS）的 pending 照樣刪掉、不恢復：避免很久之後一句「好」恢復早已過時的
     tool_calls；呼叫端看到 "expired" 且使用者回的是確認詞時回 EXPIRED_REPLY。
-    DELETE … RETURNING 也讓兩個並行 turn 不會同時恢復同一個 pending。
+    speaker_role 有給（群組）時：admin 發起、還沒逾時的 pending 只有 admin 能取走；其他人回 "admin_only"、
+    pending 原封不動留給 admin。
+    SELECT … FOR UPDATE＋DELETE 在同一個 transaction：兩個並行 turn 不會同時恢復同一個 pending。
     """
-    row = await pool.fetchrow(
-        "DELETE FROM home_context WHERE key = $1 "
-        "RETURNING value, updated_at > NOW() - make_interval(secs => $2) AS fresh",
-        key, CONFIRM_PENDING_TTL_SECONDS,
-    )
-    if not row:
-        return "none", None
+    async with pool.acquire() as conn, conn.transaction():
+        row = await conn.fetchrow(
+            "SELECT value, updated_at > NOW() - make_interval(secs => $2) AS fresh "
+            "FROM home_context WHERE key = $1 FOR UPDATE",
+            key, CONFIRM_PENDING_TTL_SECONDS,
+        )
+        if not row:
+            return "none", None
+        data = json.loads(row["value"]) if isinstance(row["value"], str) else row["value"]
+        if (row["fresh"] and speaker_role is not None and speaker_role != "admin"
+                and (data or {}).get("initiator_role") == "admin"):
+            logger.info(f"pending confirm needs admin, kept (speaker_role={speaker_role}, {key})")
+            return "admin_only", None
+        await conn.execute("DELETE FROM home_context WHERE key = $1", key)
     if not row["fresh"]:
         logger.info(f"pending confirm expired, discarded ({key})")
         return "expired", None
-    return "fresh", json.loads(row["value"])
+    return "fresh", data
 
 
 async def _execute_conversation(
@@ -1002,9 +1011,16 @@ async def _process_turn_core(req: TurnRequest):
         member_texts = [t for m, t in plain_by_msg if m.sender_role != "guest" and t.strip()]
         confirm_text = member_texts[-1] if member_texts and not speaker_is_guest else None
         if pool and confirm_text is not None and not is_confirm_question(confirm_text):
-            state, pdata = await _take_pending_confirm(pool, ckey)
+            state, pdata = await _take_pending_confirm(
+                pool, ckey, speaker_role=(speaker.sender_role or "member") if is_group and speaker else None)
+            all_confirm_only = bool(req.messages) and all(m.confirm_only for m in req.messages)
+            # admin 發起的確認，成員不能代答（同意或取消都不行）：有點名就說明，沒點名的閒聊確認詞靜默（落到下面收尾）
+            if state == "admin_only" and (is_affirmative(confirm_text) or is_cancel(confirm_text)):
+                if not all_confirm_only:
+                    await _finish_turn(pool, turn_id, ADMIN_ONLY_CONFIRM_REPLY, status="done")
+                    return
             # 逾時後才回確認詞（群組裡按「好，繼續」也是送出「好」）：明說過期、沒執行。取消詞照回已取消（反正沒執行）。
-            if state == "expired" and (is_affirmative(confirm_text) or is_cancel(confirm_text)):
+            elif state == "expired" and (is_affirmative(confirm_text) or is_cancel(confirm_text)):
                 reply = EXPIRED_REPLY if is_affirmative(confirm_text) else CANCELLED_REPLY
                 await _finish_turn(pool, turn_id, reply, status="done")
                 return

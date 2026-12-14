@@ -398,6 +398,7 @@ async def tools_node(state: AgentState):
             out["pending_tools"] = {
                 "messages": serialize_messages(resume_snapshot),
                 "tool_iterations": state.get("tool_iterations", 0),
+                "initiator_role": state.get("user_role"),  # 群組：admin 發起的只有 admin 能確認／取消
             }
             return out
 
@@ -412,6 +413,7 @@ async def tools_node(state: AgentState):
             out["pending_tools"] = {
                 "messages": serialize_messages(resume_snapshot),
                 "tool_iterations": state.get("tool_iterations", 0),
+                "initiator_role": state.get("user_role"),  # 群組：admin 發起的只有 admin 能確認／取消
             }
             return out
 
