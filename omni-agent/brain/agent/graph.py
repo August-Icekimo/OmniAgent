@@ -437,6 +437,10 @@ async def tools_node(state: AgentState):
         ))
 
     out["messages"] = messages
+    # 同意只對「這一批」恢復的 tool_calls 有效：之後的迭代模型再叫寫入型工具或長影片，要重新確認
+    if confirmed:
+        out["confirmation_received"] = False
+        out["resume_tools"] = False
     if pending_link:
         out["pending_viewer_link"] = pending_link
     if source_links:
