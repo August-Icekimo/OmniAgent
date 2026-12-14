@@ -80,6 +80,8 @@ services:
       SIWC_CREDENTIALS: /siwc/credentials.json
       # 短影音下載 cookie 目錄（brain 端掛載路徑）
       YTDLP_COOKIE_DIR: /ytdlp-cookies
+      # 影片分析長度上限預設（分鐘，6–45）；admin 可跟 Cindy 說「影片上限改成 N 分鐘」覆寫
+      VIDEO_MAX_MINUTES: ${VIDEO_MAX_MINUTES:-30}
 
   skills:
     build:

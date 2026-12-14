@@ -76,7 +76,8 @@ TOOL_SPECS: list[ToolSpec] = [
             "看影片連結的內容（YouTube、TikTok、Instagram Reels、抖音、X、小紅書、B站）："
             "下載影片後交給多模態模型實際觀看，回傳影片內容描述。"
             "使用者丟短影音／影片連結、問「這影片在講什麼」時用；影片連結不要用 fetch_url（它只讀網頁文字）。"
-            "只處理 15 分鐘內的單支影片（超過 6 分鐘系統會自動先問使用者）。失敗訊息（需要 cookie、被平台封鎖、超過長度…）請照實轉述給使用者。"
+            "只處理單支影片，有長度上限（管理者可調，預設 30 分鐘；超過 6 分鐘系統會自動先問使用者）。"
+            "失敗訊息（需要 cookie、被平台封鎖、超過長度…）請照實轉述給使用者。"
         ),
         parameters={
             "type": "object",
@@ -108,6 +109,25 @@ TOOL_SPECS: list[ToolSpec] = [
         },
     ),
     ToolSpec(
+        name="admin_settings",
+        description=(
+            "查看或調整 Cindy 的管理設定（目前只有影片分析長度上限 video_max_minutes）。"
+            "僅管理者可用；管理者問「影片上限是多少」用 get，說「把影片上限改成 N 分鐘」用 set，"
+            "說「恢復預設」用 reset。"
+        ),
+        parameters={
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["get", "set", "reset"]},
+                "video_max_minutes": {
+                    "type": "integer",
+                    "description": "set 時必填：影片長度上限（分鐘，6–45）",
+                },
+            },
+            "required": ["action"],
+        },
+    ),
+    ToolSpec(
         name="wake_on_lan",
         description="喚醒指定的伺服器（送 Wake-on-LAN magic packet）。",
         parameters={
@@ -136,7 +156,7 @@ TOOL_SPECS: list[ToolSpec] = [
 TOOL_SPECS_BY_NAME = {t.name: t for t in TOOL_SPECS}
 
 # family-onboarding：會動到主機／家中設備的工具只給 admin。
-ADMIN_ONLY_TOOLS = frozenset({"terminal", "wake_on_lan", "cockpit"})
+ADMIN_ONLY_TOOLS = frozenset({"terminal", "wake_on_lan", "cockpit", "admin_settings"})
 
 
 def tool_allowed(name: str, role: str | None) -> bool:
@@ -166,6 +186,8 @@ def tool_needs_confirmation(name: str, args: dict) -> bool:
         return False
     if name == "cockpit":
         return (args or {}).get("action") == "restart_service"
+    if name == "admin_settings":  # 查看不需確認；set／reset 會改設定 → 確認
+        return (args or {}).get("action", "get") != "get"
     return True  # wake_on_lan 及未知工具：保守視為寫入需確認
 
 
@@ -238,6 +260,10 @@ async def execute_tool(name: str, args: dict, model_router, confirmed: bool = Fa
         from skills.video_fetch import analyze_video_url
         return await analyze_video_url(args.get("url"), args.get("instruction"), model_router,
                                        confirmed=confirmed)
+
+    if name == "admin_settings":
+        from skills.settings import admin_settings
+        return await admin_settings(getattr(model_router, "_db_pool", None) if model_router else None, args)
 
     # 其餘技能（wake_on_lan / cockpit …）走 Go Skills Server
     skills_url = os.getenv("SKILLS_URL")

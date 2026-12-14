@@ -6,7 +6,7 @@ Gemini 只能直讀 YouTube URL；TikTok／IG Reels／抖音等需先下載成�
     YouTube → video part 帶 file_uri，直接交給 Gemini（不下載）
     其他白名單平台 →
         is_safe_url → 短網址展開（自管 redirect、每跳重檢）→ 平台判定
-        → yt-dlp probe（-J，不下載）→ 長度/直播檢查（> 6 分鐘需使用者同意，> 15 分鐘拒絕）
+        → yt-dlp probe（-J，不下載）→ 長度/直播檢查（> 6 分鐘需使用者同意，超過管理者設定的上限拒絕）
         → yt-dlp 依 probe 結果下載（--load-info-json，--max-filesize）
         → 超過 inline 上限 → ffmpeg 降畫質
         → FileAnalyzer.video_chat（inline）→ 刪暫存
@@ -37,24 +37,37 @@ from urllib.parse import urljoin, urlsplit
 
 import httpx
 
+from skills.settings import get_video_max_minutes
 from skills.url_safety import is_safe_url
 
 logger = logging.getLogger("brain.skills.video_fetch")
 
-# 長度分兩級：≤ 6 分鐘直接分析；6–15 分鐘需使用者同意（graph 的確認往返）；> 15 分鐘拒絕。
-# 硬上限受 TURN_PROCESSING_TIMEOUT（預設 300s）約束：probe＋下載＋轉檔＋Gemini＋回覆都要塞進去。
+# 長度分兩級：≤ 6 分鐘直接分析；6 分鐘～上限需使用者同意（graph 的確認往返）；超過上限拒絕。
+# 上限由管理者設定（skills/settings.py：VIDEO_MAX_MINUTES 環境變數為預設、admin_settings 工具可覆寫，
+# 預設 30、最多 45 分鐘），受 TURN_PROCESSING_TIMEOUT（600s）約束：probe＋下載＋轉檔＋Gemini＋回覆都要塞進去。
 CONFIRM_DURATION_SEC = 6 * 60
-MAX_DURATION_SEC = 15 * 60
+# 超過這個長度下載改偏好 360p（30 分鐘 480p 常超過下載上限）
+LONG_LOWRES_SEC = 15 * 60
 MAX_DOWNLOAD_BYTES = 50 * 1024 * 1024
-MAX_DOWNLOAD_BYTES_LONG = 150 * 1024 * 1024
+MAX_DOWNLOAD_BYTES_LONG = 300 * 1024 * 1024
 # Gemini inline request 上限約 20MB，base64 膨脹 4/3 → 原檔 15MB 以下才安全（Open Question 1）
 MAX_INLINE_BYTES = 15 * 1024 * 1024
 TRANSCODE_TARGET_BYTES = 14 * 1024 * 1024  # 轉檔目標留 1MB 餘裕（位元率估算不精確）
 PROBE_TIMEOUT = 45.0
 DOWNLOAD_TIMEOUT = 90.0
-DOWNLOAD_TIMEOUT_LONG = 120.0
+DOWNLOAD_TIMEOUT_LONG = 120.0  # 長影片的下限；實際依長度放寬（_download_timeout）
 TRANSCODE_TIMEOUT = 60.0
-TRANSCODE_TIMEOUT_LONG = 90.0
+TRANSCODE_TIMEOUT_LONG = 90.0  # 同上（_transcode_timeout）
+
+
+def _download_timeout(duration: Optional[float]) -> float:
+    """長影片下載逾時：每分鐘影片 6 秒，至少 DOWNLOAD_TIMEOUT_LONG（30 分鐘 → 180s）。"""
+    return max(DOWNLOAD_TIMEOUT_LONG, 6.0 * (duration or 0) / 60)
+
+
+def _transcode_timeout(duration: Optional[float]) -> float:
+    """長影片轉檔逾時：每分鐘影片 4 秒，至少 TRANSCODE_TIMEOUT_LONG（30 分鐘 → 120s）。"""
+    return max(TRANSCODE_TIMEOUT_LONG, 4.0 * (duration or 0) / 60)
 MAX_REDIRECTS = 5
 CAPTION_MAX_CHARS = 500
 
@@ -265,23 +278,32 @@ async def _probe_youtube(url: str) -> dict:
     return {}
 
 
-def _check_limits(info: dict, confirmed: bool) -> bool:
-    """回傳是否為長影片（走低畫質下載/轉檔）。超過硬上限 raise；需同意而未同意 raise NeedsConfirmation。"""
+def _check_limits(info: dict, confirmed: bool, max_sec: int) -> bool:
+    """回傳是否為長影片（走低畫質下載/轉檔）。超過上限（max_sec，管理者設定）raise；
+    需同意而未同意 raise NeedsConfirmation。"""
     if info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming"):
         raise VideoFetchError("這是直播，無法分析。")
     duration = info.get("duration")
     if not duration or duration <= CONFIRM_DURATION_SEC:
         return False
-    if duration > MAX_DURATION_SEC:
+    if duration > max_sec:
         raise VideoFetchError(
-            f"影片長 {_fmt_duration(duration)}，超過 {MAX_DURATION_SEC // 60} 分鐘上限，無法分析。"
+            f"影片長 {_fmt_duration(duration)}，超過 {max_sec // 60} 分鐘上限，無法分析。"
         )
     if not confirmed:
         raise NeedsConfirmation(
             f"這支影片長 {_fmt_duration(duration)}，超過 {CONFIRM_DURATION_SEC // 60} 分鐘，"
-            "分析會比較久（約 1–3 分鐘）、也比較耗 Gemini 額度，畫質會壓低。要繼續分析嗎？（回「好」繼續）"
+            f"分析會比較久（約 {'1–3' if duration <= LONG_LOWRES_SEC else '3–6'} 分鐘）、也比較耗 Gemini 額度，"
+            "畫質會壓低。要繼續分析嗎？（回「好」繼續）"
         )
     return True
+
+
+def _download_res(duration: Optional[float], long: bool) -> int:
+    """下載偏好解析度：一般 720p、長影片 480p、超過 LONG_LOWRES_SEC 360p（反正會再轉成 240p）。"""
+    if not long:
+        return 720
+    return 360 if (duration or 0) > LONG_LOWRES_SEC else 480
 
 
 async def _download(info: dict, platform: str, workdir: str, cookie_copy: Optional[str], had_cookie: bool,
@@ -293,7 +315,7 @@ async def _download(info: dict, platform: str, workdir: str, cookie_copy: Option
     cmd = _ytdlp_base(platform, cookie_copy) + [
         "--load-info-json", info_path,
         # 偏好 ≤720p（長影片 ≤480p）、h264、mp4/m4a（Gemini 相容性最好、檔案也小）；合併用 image 內的 ffmpeg
-        "-S", f"res:{480 if long else 720},vcodec:h264,ext:mp4:m4a",
+        "-S", f"res:{_download_res(info.get('duration'), long)},vcodec:h264,ext:mp4:m4a",
         "-f", "b/bv*+ba",
         "--merge-output-format", "mp4",
         "--max-filesize", str(max_bytes),
@@ -301,7 +323,7 @@ async def _download(info: dict, platform: str, workdir: str, cookie_copy: Option
         "--print", "after_move:filepath",
     ]
     try:
-        rc, out, err = await _run(cmd, DOWNLOAD_TIMEOUT_LONG if long else DOWNLOAD_TIMEOUT)
+        rc, out, err = await _run(cmd, _download_timeout(info.get("duration")) if long else DOWNLOAD_TIMEOUT)
     except asyncio.TimeoutError:
         raise VideoFetchError("下載影片逾時。")
     if rc != 0:
@@ -324,7 +346,10 @@ def transcode_params(duration: Optional[float]) -> Tuple[int, int, Optional[int]
         return 480, min(900_000, total_bps - 64_000), None, 64_000
     if total_bps >= 180_000:  # ≲ 10 分鐘
         return 360, total_bps - 32_000, 2, 32_000
-    return 360, max(50_000, total_bps - 32_000), 1, 32_000
+    if total_bps >= 100_000:  # ≲ 19 分鐘
+        return 360, total_bps - 32_000, 1, 32_000
+    # 更長（20–45 分鐘）：240p、1 fps、音訊 24k，影像吃剩下的位元率（舊的 50k＋32k 下限在 30 分鐘時會超過 inline 上限）
+    return 240, max(16_000, total_bps - 24_000), 1, 24_000
 
 
 async def _transcode(src: str, workdir: str, duration: Optional[float], long: bool = False) -> str:
@@ -343,7 +368,7 @@ async def _transcode(src: str, workdir: str, duration: Optional[float], long: bo
         "-movflags", "+faststart", dst,
     ]
     try:
-        rc, _out, err = await _run(cmd, TRANSCODE_TIMEOUT_LONG if long else TRANSCODE_TIMEOUT)
+        rc, _out, err = await _run(cmd, _transcode_timeout(duration) if long else TRANSCODE_TIMEOUT)
     except asyncio.TimeoutError:
         raise VideoFetchError("影片太大，壓縮逾時。")
     if rc != 0 or not os.path.isfile(dst):
@@ -379,7 +404,7 @@ async def _analyze(model_router, video_part: dict, instruction: Optional[str]) -
 
 
 async def _analyze_download(url: str, platform: str, model_router, instruction: Optional[str],
-                            confirmed: bool = False) -> Dict[str, Any]:
+                            confirmed: bool = False, max_sec: int = 30 * 60) -> Dict[str, Any]:
     os.makedirs(WORK_ROOT, exist_ok=True)
     workdir = os.path.join(WORK_ROOT, uuid.uuid4().hex)
     os.makedirs(workdir)
@@ -394,7 +419,7 @@ async def _analyze_download(url: str, platform: str, model_router, instruction: 
 
         async with _download_lock:
             info = await _probe(url, platform, cookie_copy, had_cookie)
-            long = _check_limits(info, confirmed)
+            long = _check_limits(info, confirmed, max_sec)
             path = await _download(info, platform, workdir, cookie_copy, had_cookie, long=long)
             transcoded = False
             if os.path.getsize(path) > MAX_INLINE_BYTES:
@@ -448,9 +473,12 @@ async def analyze_video_url(url: Any, instruction: Optional[str], model_router,
             final_url = await _expand_short_url(url)
             kind = classify_url(final_url)
 
+        max_minutes, _src = await get_video_max_minutes(getattr(model_router, "_db_pool", None))
+        max_sec = max_minutes * 60
+
         if kind == "youtube":
             info = await _probe_youtube(final_url)
-            _check_limits(info, confirmed)
+            _check_limits(info, confirmed, max_sec)
             analysis = await _analyze(
                 model_router, {"type": "video", "mime_type": "video/mp4", "file_uri": final_url}, instruction
             )
@@ -458,7 +486,8 @@ async def analyze_video_url(url: Any, instruction: Optional[str], model_router,
                     "uploader": info.get("uploader") or info.get("channel") or "",
                     "duration": info.get("duration"), "caption": "", "transcoded": False, "analysis": analysis}
         else:
-            data = await _analyze_download(final_url, kind, model_router, instruction, confirmed=confirmed)
+            data = await _analyze_download(final_url, kind, model_router, instruction, confirmed=confirmed,
+                                           max_sec=max_sec)
         data["url"] = url
         logger.info("analyze_video_url ok platform=%s url=%s transcoded=%s",
                     data["platform"], data["final_url"], data["transcoded"])

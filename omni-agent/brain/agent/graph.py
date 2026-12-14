@@ -217,6 +217,11 @@ def _describe_tool(name: str, args: dict) -> str:
         return f"分析影片 {(args or {}).get('url','')}"
     if name == "cockpit":
         return f"cockpit {(args or {}).get('action','')} {(args or {}).get('service','')}".strip()
+    if name == "admin_settings":
+        a = args or {}
+        if a.get("action") == "reset":
+            return "把影片長度上限恢復成預設值"
+        return f"把影片長度上限改成 {a.get('video_max_minutes', '?')} 分鐘"
     return f"{name} {args}"
 
 

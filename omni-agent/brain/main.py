@@ -204,15 +204,16 @@ class TurnRequest(BaseModel):
 # 一個 turn 在 brain 端的最長處理時間。逾時即視為卡死（多為不可取消的阻塞 op，
 # 如 Gemini 影片上傳的同步網路讀），標 failed 釋放佇列——否則 gateway 的 per-user
 # 序列化會讓該使用者(跨平台)後續所有訊息永久卡 pending。
+# 預設 600s：容得下 30 分鐘影片的下載＋轉檔＋Gemini 分析（skills/settings.py 的影片上限依此訂）。
 def _turn_processing_timeout() -> int:
-    return int(os.getenv("TURN_PROCESSING_TIMEOUT", "300"))
+    return int(os.getenv("TURN_PROCESSING_TIMEOUT", "600"))
 
 
 # 收割門檻：processing 超過此秒數仍未收尾的 turn 視為孤兒（行程重啟丟失 in-memory
 # task、或逾時保護本身也被不可取消的 op 拖住）。須 > TURN_PROCESSING_TIMEOUT，
 # 讓正常逾時保護先生效，收割器只當最後防線。
 def _turn_stale_seconds() -> int:
-    return int(os.getenv("TURN_STALE_SECONDS", "600"))
+    return int(os.getenv("TURN_STALE_SECONDS", "900"))
 
 
 def _turn_reap_interval() -> int:

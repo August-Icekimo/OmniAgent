@@ -85,9 +85,12 @@ podman exec omni-agent-brain-1 python -m yt_dlp --simulate --use-extractors tikt
 ## 3. 限制（設計上的）
 - 長度分級（YouTube 也先 probe 長度）：
   - ≤ 6 分鐘：直接分析
-  - 6–15 分鐘：Cindy 先問「要繼續分析嗎？」，使用者回「好／可以／確認」才跑（走既有寫入型工具的確認往返，`confirm:pending:<user>`）；下載改 ≤ 480p、上限 150MB
-  - > 15 分鐘：拒絕。硬上限受 `TURN_PROCESSING_TIMEOUT`（預設 300s）約束，要放寬須一併調高該逾時與 `video_fetch.py` 的下載/轉檔逾時
+  - 6 分鐘～上限：Cindy 先問「要繼續分析嗎？」，使用者回「好／可以／確認」才跑（走既有寫入型工具的確認往返，`confirm:pending:<user>`）；下載改 ≤ 480p（> 15 分鐘 ≤ 360p）、上限 300MB；下載／轉檔逾時依長度放寬
+  - 超過上限：拒絕。上限預設 30 分鐘，可調範圍 6–45 分鐘：
+    - 預設值：環境變數 `VIDEO_MAX_MINUTES`（compose.yml，改完重啟 brain）
+    - admin 覆寫：跟 Cindy 說「影片上限改成 N 分鐘」（`admin_settings` 工具，需回「好」確認；存在 `home_context` 的 `setting:video_max_minutes`）；「恢復預設」刪掉覆寫值
+    - 最多 45 分鐘是因為 `TURN_PROCESSING_TIMEOUT`（預設 600s）：非 YouTube 影片要下載＋轉檔＋Gemini 分析，再長會逾時失敗
 - 直播不支援；IG 多影片貼文只取第一支
-- 下載檔 ≤ 50MB（長影片 150MB）；> 15MB 會壓畫質再送：≲4.5 分鐘 480p、≲10 分鐘 360p@2fps、更長 360p@1fps（Gemini 本來就約 1fps 取樣，影響不大；細小文字可能看不清）
+- 下載檔 ≤ 50MB（長影片 300MB）；> 15MB 會壓畫質再送：≲4.5 分鐘 480p、≲10 分鐘 360p@2fps、≲19 分鐘 360p@1fps、更長 240p@1fps＋24k 音訊（Gemini 本來就約 1fps 取樣，影響不大；細小文字可能看不清，30 分鐘以上尤其明顯）
 - 只有 Gemini 能看影片：Gemini 額度用完時，Cindy 會直接說無法分析，不會改用其他模型
 - 同時只跑一個下載，家人同時丟影片時第二個會排隊
