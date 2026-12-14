@@ -44,7 +44,8 @@ def _link_present(reply: str, url: str) -> bool:
     youtu.be／watch?v= 等寫法都算）。"""
     vid = _youtube_id(url)
     if vid:
-        return any(vid == _youtube_id(m.group(0)) for m in re.finditer(r"https?://\S+", reply))
+        # 直接在整段回覆裡找所有 YouTube ID：中文排版沒空白時 \S+ 會把多支連結黏成一段、只認到第一支
+        return any(vid == m.group(1) for m in _YOUTUBE_ID_RE.finditer(reply))
     bare = re.sub(r"^https?://(www\.)?", "", url).rstrip("/")
     return bool(bare) and bare in reply
 
