@@ -9,6 +9,7 @@ from langgraph.graph import StateGraph, END
 from llm import Message, Role, ModelRouter, ToolCall
 from .tools import execute_tool, tool_allowed, tool_needs_confirmation, tools_for_role
 from .confirm import CONFIRM_OPTIONS
+from skills.share_links import append_source_links, clean_share_url
 
 logger = logging.getLogger("brain.agent")
 
@@ -89,6 +90,8 @@ class AgentState(TypedDict):
     tool_iterations: int
     # terminal 工具執行後待附在最終回覆的 viewer 連結
     pending_viewer_link: Optional[str]
+    # analyze_video_url 成功分析過的影片連結（已去追蹤參數）：最終回覆沒帶到就補在結尾，轉傳一則就有影片
+    pending_source_links: Optional[List[str]]
     # 寫入型工具確認往返：恢復執行旗標 + 待持久化的 pending（給 main.py 存 confirm:pending）
     resume_tools: bool
     pending_tools: Optional[Dict[str, Any]]
@@ -342,6 +345,7 @@ async def agent_node(state: AgentState):
     if not reply:
         reply = ("這次有點處理不過來，剛剛沒能順利完成，可以再說一次嗎？"
                  if response.tool_calls else "嗯……我想想怎麼回你比較好。")
+    reply = append_source_links(reply, state.get("pending_source_links") or [])
     link = state.get("pending_viewer_link")
     if link:
         reply = f"{reply}\n\n[📄 查看完整終端機輸出]({link})"
@@ -360,6 +364,7 @@ async def tools_node(state: AgentState):
     tool_calls = (getattr(last, "tool_calls", None) or []) if last else []
     confirmed = state.get("confirmation_received", False)
     pending_link = state.get("pending_viewer_link")
+    source_links = list(state.get("pending_source_links") or [])
     out: dict = {"tool_iterations": state.get("tool_iterations", 0) + 1}
 
     for tc in tool_calls:
@@ -420,6 +425,12 @@ async def tools_node(state: AgentState):
                 if link:
                     pending_link = link
 
+        if name == "analyze_video_url" and isinstance(result, dict) and result.get("success"):
+            vdata = result.get("data") or {}
+            src = vdata.get("url") or vdata.get("final_url")  # 優先用使用者給的網址（短網址轉傳最好用）
+            if src:
+                source_links.append(clean_share_url(src))
+
         messages.append(Message(
             role=Role.TOOL, content=_tool_result_to_text(name, result),
             tool_call_id=tc.id, name=name,
@@ -428,6 +439,8 @@ async def tools_node(state: AgentState):
     out["messages"] = messages
     if pending_link:
         out["pending_viewer_link"] = pending_link
+    if source_links:
+        out["pending_source_links"] = source_links
     return out
 
 
