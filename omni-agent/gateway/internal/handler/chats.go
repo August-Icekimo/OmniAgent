@@ -256,10 +256,20 @@ func canonicalizeMentions(text string, spans []mentionSpan, requireAt bool) stri
 		if requireAt && u[sp.Offset] != '@' {
 			continue
 		}
-		u = append(append(append([]uint16(nil), u[:sp.Offset]...), token...), u[sp.Offset+sp.Length:]...)
+		rest := u[sp.Offset+sp.Length:]
+		tok := token
+		// 後面緊接英數底線（「@辛蒂ok」）要補空白：brain _ADDRESS_RE 會把 @Cindy 後面的英數底線一起去掉
+		if len(rest) > 0 && isASCIIWordUnit(rest[0]) {
+			tok = append(append([]uint16(nil), token...), ' ')
+		}
+		u = append(append(append([]uint16(nil), u[:sp.Offset]...), tok...), rest...)
 		end = sp.Offset
 	}
 	return string(utf16.Decode(u))
+}
+
+func isASCIIWordUnit(c uint16) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
 
 // mentionsCindyByName：文字直接叫名字（不分大小寫）。

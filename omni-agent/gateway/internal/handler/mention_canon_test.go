@@ -12,6 +12,8 @@ func TestCanonicalizeMentions(t *testing.T) {
 		{"line 中文顯示名", "@辛蒂 好", []mentionSpan{{0, 3}}, true, "@Cindy 好"},
 		{"顯示名含空白", "@Omni Agent 取消", []mentionSpan{{0, 11}}, true, "@Cindy 取消"},
 		{"無空白", "@辛蒂好", []mentionSpan{{0, 3}}, true, "@Cindy好"},
+		{"無空白接英文確認詞要補空白", "@辛蒂ok", []mentionSpan{{0, 3}}, true, "@Cindy ok"},
+		{"text_mention 接英數也補空白", "辛蒂yes", []mentionSpan{{0, 2}}, false, "@Cindy yes"},
 		{"前面有 emoji（UTF-16 代理對）", "😀@辛蒂 好", []mentionSpan{{2, 3}}, true, "😀@Cindy 好"},
 		{"兩個點名由後往前換", "@辛蒂 @辛蒂 好", []mentionSpan{{0, 3}, {4, 3}}, true, "@Cindy @Cindy 好"},
 		{"span 不是 @ 開頭則不動", "嗨 @辛蒂 好", []mentionSpan{{0, 3}}, true, "嗨 @辛蒂 好"},
