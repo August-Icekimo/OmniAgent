@@ -1019,10 +1019,13 @@ async def _process_turn_core(req: TurnRequest):
                 if not all_confirm_only:
                     await _finish_turn(pool, turn_id, ADMIN_ONLY_CONFIRM_REPLY, status="done")
                     return
-            # 逾時後才回確認詞（群組裡按「好，繼續」也是送出「好」）：明說過期、沒執行。取消詞照回已取消（反正沒執行）。
-            elif state == "expired" and (is_affirmative(confirm_text) or is_cancel(confirm_text)):
-                reply = EXPIRED_REPLY if is_affirmative(confirm_text) else CANCELLED_REPLY
-                await _finish_turn(pool, turn_id, reply, status="done")
+            # 逾時後才回確認詞（群組裡按「好，繼續」也是送出「好」）：明說過期、沒執行。
+            # 取消詞：有點名或私訊照回已取消；群組沒點名的「算了」「不要」多半是閒聊，靜默（落到下面收尾）。
+            elif state == "expired" and is_affirmative(confirm_text):
+                await _finish_turn(pool, turn_id, EXPIRED_REPLY, status="done")
+                return
+            elif state == "expired" and is_cancel(confirm_text) and not (is_group and all_confirm_only):
+                await _finish_turn(pool, turn_id, CANCELLED_REPLY, status="done")
                 return
             if pdata is not None:
                 # 整句比對（agent/confirm.py）：「不好」「不可以」不再被當成同意
