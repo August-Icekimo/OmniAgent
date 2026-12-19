@@ -24,7 +24,7 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
       POSTGRES_DB: ${POSTGRES_DB:-omni_agent}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"   # 只給本機；容器間走 compose 網路的 postgres:5432
     volumes:
       - ./memory/postgres:/var/lib/postgresql/data
       - ./db/migrations:/docker-entrypoint-initdb.d
