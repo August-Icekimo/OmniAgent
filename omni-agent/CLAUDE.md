@@ -20,14 +20,3 @@ Traditional Chinese, `<type>(<scope>): <description>` — e.g. `feat(brain): 新
 ## LLM Routing
 
 Configured only in `brain/config/routing_config.json` (fallback chain lives there). **Never hardcode model names** in application code.
-
-## Key File Locations
-
-| What | Where |
-|------|-------|
-| API entry (Brain) | `brain/main.py` |
-| LangGraph agent | `brain/agent/graph.py` |
-| LLM routing | `brain/llm/router.py` |
-| Gateway entry | `gateway/cmd/server/main.go` |
-| DB schema | `db/SCHEMA.md` + `db/migrations/` |
-| Specs (source of truth) | `openspec/specs/<domain>/spec.md` |
