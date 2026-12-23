@@ -135,14 +135,18 @@ _VIEWER_URL_RE = re.compile(r"(?:https?://)?\S*/terminal/view/\S+")
 _CODE_FENCE_RE = re.compile(r"```.*?```", re.DOTALL)
 
 
-def _sanitize_terminal_reply(text) -> str:
-    """清掉模型可能仿造的 viewer 連結與貼出的程式碼圍欄區塊。"""
+def _sanitize_terminal_reply(text, ran_terminal: bool) -> str:
+    """清掉模型可能仿造的 viewer 連結；這一輪跑過 terminal 時，連程式碼圍欄一起清（避免整段貼原始輸出）。
+
+    沒跑過 terminal 的程式碼區塊是正常回答（例：使用者要一段程式），必須保留。
+    """
     if not text:
         return ""
     text = _VIEWER_LINK_RE.sub("", text)
     text = _VIEWER_URL_RE.sub("", text)
-    text = _CODE_FENCE_RE.sub("", text)
-    text = re.sub(r"```.*$", "", text, flags=re.DOTALL)  # 未閉合尾段 fence
+    if ran_terminal:
+        text = _CODE_FENCE_RE.sub("", text)
+        text = re.sub(r"```.*$", "", text, flags=re.DOTALL)  # 未閉合尾段 fence
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
@@ -342,7 +346,8 @@ async def agent_node(state: AgentState):
         return out  # route_after_agent → tools
 
     # 最終回覆
-    reply = _sanitize_terminal_reply(response.content)
+    ran_terminal = any(m.role == Role.TOOL and m.name == "terminal" for m in state["messages"])
+    reply = _sanitize_terminal_reply(response.content, ran_terminal)
     if not reply:
         reply = ("這次有點處理不過來，剛剛沒能順利完成，可以再說一次嗎？"
                  if response.tool_calls else "嗯……我想想怎麼回你比較好。")
