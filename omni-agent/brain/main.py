@@ -22,7 +22,7 @@ import terminal_logs
 
 from llm import Message, Role, create_default_router
 from agent.confirm import (
-    ADMIN_ONLY_CONFIRM_REPLY, CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, EXPIRED_REPLY, is_affirmative, is_cancel, is_confirm_question,
+    ADMIN_ONLY_CONFIRM_REPLY, CANCELLED_REPLY, CONFIRM_PENDING_TTL_SECONDS, EXPIRED_REPLY, is_affirmative, is_cancel, is_confirm_question, pick_confirm_text,
 )
 from soul.loader import SoulLoader
 from memory.short_term import ShortTermMemory
@@ -1004,12 +1004,8 @@ async def _process_turn_core(req: TurnRequest):
         resume_messages = None
         resume_iterations = 0
         ckey = _confirm_key(turn_user_id, req.chat_id, req.chat_kind)
-        # 同意／取消只看「最後一則非訪客訊息」的原文：不併句（兩人同回「好」不會變「好好」）、
-        # 不讓同一 burst 裡訪客的「@Cindy 好」借成員的訊息過關。turn 的點名者是訪客時整個不碰 pending
-        # （恢復的 tool_calls 會以點名者身分執行）。
-        speaker_is_guest = is_group and speaker is not None and speaker.sender_role == "guest"
-        member_texts = [t for m, t in plain_by_msg if m.sender_role != "guest" and t.strip()]
-        confirm_text = member_texts[-1] if member_texts and not speaker_is_guest else None
+        # 確認文字與執行身分必須是同一個人（見 pick_confirm_text）
+        confirm_text = pick_confirm_text(plain_by_msg, is_group)
         if pool and confirm_text is not None and not is_confirm_question(confirm_text):
             state, pdata = await _take_pending_confirm(
                 pool, ckey, speaker_role=(speaker.sender_role or "member") if is_group and speaker else None)

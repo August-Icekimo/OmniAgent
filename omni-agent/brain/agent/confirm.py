@@ -65,3 +65,20 @@ def is_confirm_question(text: str | None) -> bool:
     """「好？」「取消？」：對確認在反問。這種回覆不該消耗掉 pending（使用者問完通常還會再回「好」）。"""
     rest = _ADDRESS_RE.sub("", text or "")
     return any(q in rest for q in ("?", "？")) and _normalize(text) in (_AFFIRMATIVE | _CANCEL)
+
+
+def pick_confirm_text(plain_by_msg: list[tuple], is_group: bool) -> str | None:
+    """從一個 turn 的 [(訊息, 原文)] 挑出拿來比對同意／取消的那一句；None＝這個 turn 不碰 pending。
+
+    群組的 burst 會混多人，而恢復的 tool_calls 以最後一則的發話者身分執行：所以只看「那個人自己」的
+    最後一句，不能拿別人的「好」配他的權限（例：成員「@Cindy 好」＋admin 一張沒文字的圖）。
+    最後一則是訪客就整個不碰。私訊只有一個人，取最後一句有文字的。不併句（「好」「好」不會變「好好」）。
+    """
+    if not plain_by_msg:
+        return None
+    speaker = plain_by_msg[-1][0]
+    if is_group and (speaker.sender_role == "guest" or not speaker.user_id):
+        return None
+    texts = [t for m, t in plain_by_msg
+             if t.strip() and (not is_group or m.user_id == speaker.user_id)]
+    return texts[-1] if texts else None
