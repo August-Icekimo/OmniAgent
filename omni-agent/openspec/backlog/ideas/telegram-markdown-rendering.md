@@ -1,6 +1,6 @@
 ---
 slug: telegram-markdown-rendering
-status: idea
+status: done
 domain: gateway
 size: S
 priority: P2
@@ -27,12 +27,13 @@ gateway 送 Telegram 時沒有設定 `parse_mode`，一律是純文字；模型�
 - 模擬 Telegram 回 400（格式錯誤）：退回純文字，且只送達一次
 - 頁尾、檢視連結、「🔗 原始影片」顯示正常；LINE 輸出與修改前一致
 
-## Open questions
-- 切段要在轉換前還是轉換後？傾向先依 Markdown 區塊切段再各自轉換；跨段的程式碼區塊要補開頭與結尾
-- 轉換自己寫（只支援少數語法），還是引入 goldmark 之類的套件？新增套件要先確認
-- 表格怎麼降級：等寬文字區塊，還是逐列條列？手機上哪個好讀要實測
-- 要不要改評估 `sendRichMessage`（Bot API 10.1，2026-06-11，支援標題、表格、清單）？
-  長度上限、舊版 app 的顯示方式都還沒查證
+## 結果（2026-12-24，admin 指示直接實作，未走 sprint／propose）
+- 自己寫轉換，沒有新增套件：`gateway/internal/messenger/telegram_format.go`
+- 先依行切段再轉換；跨段的程式碼區塊各段自行開合
+- 表格每列一行、以「｜」分欄（等寬區塊遇中文會對不齊，手機上也容易折行）
+- 轉換有掃描量上限，符號大量堆疊時改送純文字
+- 驗證：231 則過去回覆本機比對內容無遺漏；17 個樣本通過 Telegram 解析器
+- 未做：`sendRichMessage`。待實機確認顯示效果
 
 ## Links
 - Related spec: openspec/specs/gateway/spec.md
