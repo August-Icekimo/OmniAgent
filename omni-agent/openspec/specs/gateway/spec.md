@@ -73,7 +73,12 @@ Markdown in replies must be converted to Telegram HTML (`parse_mode=HTML`) befor
 #### Scenario: Supported Markdown
 - **WHEN** a reply contains bold, italic, strikethrough, links, code, or block quotes
 - **THEN** they must be rendered with the matching Telegram entities
-- **AND** headings become bold, bullets become `•`, and table rows become one line per row separated by `｜`
+- **AND** headings become bold and bullets become `•`
+
+#### Scenario: Reply With a Table
+- **WHEN** a reply contains a Markdown table
+- **THEN** the whole reply must be sent with `sendRichMessage` as escaped HTML with a real table
+- **AND** if Telegram rejects it (4xx except 429) or it exceeds the rich message limits, it must be sent with `sendMessage`, one line per table row separated by `｜`
 
 #### Scenario: Ambiguous or Unclosed Markup
 - **WHEN** symbols are not clearly Markdown (`a_b_c`, `2*3*4`, `*.go`, unclosed `**`)

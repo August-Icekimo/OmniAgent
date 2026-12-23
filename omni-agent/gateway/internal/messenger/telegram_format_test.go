@@ -50,7 +50,7 @@ func TestMarkdownToTelegramHTML(t *testing.T) {
 	}
 }
 
-var anyTagRe = regexp.MustCompile(`<(/?)([a-z]+)[^>]*>`)
+var anyTagRe = regexp.MustCompile(`<(/?)([a-z0-9]+)[^>]*>`)
 
 func assertBalanced(t *testing.T, html string) {
 	t.Helper()
@@ -127,7 +127,9 @@ func FuzzTelegramHTML(f *testing.F) {
 		if len(s) > telegramChunkSize { // 實際上一段最多就這麼長
 			return
 		}
-		assertBalanced(t, markdownToTelegramHTML(strings.ToValidUTF8(s, "")))
+		s = strings.ToValidUTF8(s, "")
+		assertBalanced(t, markdownToTelegramHTML(s))
+		assertBalanced(t, strings.NewReplacer("<br>", "", "<hr/>", "").Replace(telegramRichHTML(s)))
 	})
 }
 
@@ -159,5 +161,64 @@ func TestTelegramFallbackToPlain(t *testing.T) {
 	got, status = nil, http.StatusTooManyRequests
 	if err := postTelegramPayloads(srv.URL, buildTelegramPayloads("1", "**好**", nil)); err == nil || len(got) != 1 {
 		t.Fatalf("429 must not trigger plain resend: err=%v n=%d", err, len(got))
+	}
+}
+
+func TestTelegramRichHTML(t *testing.T) {
+	if telegramRichHTML("**沒有** 表格 a|b") != "" {
+		t.Fatal("only replies with tables use rich messages")
+	}
+	in := "# 標題\n\n看 **這個**\n- 一\n  - 二\n\n| 日 | 溫 | 註 |\n|---|:-:|--:|\n| <一> | **20** |\n| a \\| b | `x` | y | z |\n\n```py\na < b\n```\n> 引\n> 用\n\n— 頁尾"
+	want := "<h3>標題</h3><p>看 <b>這個</b><br>• 一<br>&nbsp;&nbsp;• 二</p>" +
+		`<table bordered striped><tr><th align="left">日</th><th align="center">溫</th><th align="right">註</th></tr>` +
+		`<tr><td align="left">&lt;一&gt;</td><td align="center"><b>20</b></td><td align="right"></td></tr>` +
+		`<tr><td align="left">a | b</td><td align="center"><code>x</code></td><td align="right">y | z</td></tr></table>` +
+		`<pre><code class="language-py">a &lt; b</code></pre><blockquote>引<br>用</blockquote><p>— 頁尾</p>`
+	if got := telegramRichHTML(in); got != want {
+		t.Fatalf("\n got %s\nwant %s", got, want)
+	}
+	// 模型輸出的 HTML 不能變成按鈕或媒體
+	if got := telegramRichHTML("|a|b|\n|-|-|\n|<tg-button data=\"x\">|![](https://x.com/a.jpg)|"); strings.Contains(got, "<tg-") || strings.Contains(got, "<img") {
+		t.Fatalf("raw HTML leaked: %s", got)
+	}
+	if telegramRichHTML("|a|b|\n|-|-|\n"+strings.Repeat("|1|2|\n", tgRichMaxBlocks+1)) != "" {
+		t.Fatal("oversized table must fall back")
+	}
+}
+
+func TestDeliverTelegramRichFallback(t *testing.T) {
+	var calls []string
+	status := http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		calls = append(calls, r.URL.Path)
+		if r.URL.Path == "/sendRichMessage" {
+			if !strings.Contains(string(b), "reply_markup") || !strings.Contains(string(b), "reply_parameters") {
+				t.Errorf("rich payload missing options: %s", b)
+			}
+			w.WriteHeader(status)
+		}
+	}))
+	defer srv.Close()
+	opts := &SendOptions{QuickReplies: confirmOpts, ReplyToMessageID: "7"}
+	table := "|a|b|\n|-|-|\n|1|2|"
+	for _, c := range []struct {
+		status  int
+		text    string
+		want    string
+		wantErr bool
+	}{
+		{200, table, "/sendRichMessage", false},
+		{400, table, "/sendRichMessage /sendMessage", false},
+		{404, table, "/sendRichMessage /sendMessage", false},
+		{429, table, "/sendRichMessage", true},
+		{500, table, "/sendRichMessage", true},
+		{200, "**好**", "/sendMessage", false},
+	} {
+		calls, status = nil, c.status
+		err := deliverTelegram(srv.URL+"/", "1", c.text, opts)
+		if got := strings.Join(calls, " "); got != c.want || (err != nil) != c.wantErr {
+			t.Errorf("status %d: calls %q err %v", c.status, got, err)
+		}
 	}
 }

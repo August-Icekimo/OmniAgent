@@ -30,10 +30,12 @@ gateway 送 Telegram 時沒有設定 `parse_mode`，一律是純文字；模型�
 ## 結果（2026-12-24，admin 指示直接實作，未走 sprint／propose）
 - 自己寫轉換，沒有新增套件：`gateway/internal/messenger/telegram_format.go`
 - 先依行切段再轉換；跨段的程式碼區塊各段自行開合
-- 表格每列一行、以「｜」分欄（等寬區塊遇中文會對不齊，手機上也容易折行）
+- 含表格的回覆改走 `sendRichMessage`（真正的表格）；被拒或超過上限時退回每列一行、以「｜」分欄
+- 不用它的 markdown 欄位：可夾帶 HTML 按鈕、外部媒體與公式，模型輸出一律先跳脫再組 HTML
+- brain 原本會刪掉所有程式碼區塊，改成只有跑過 terminal 的那一輪才刪（`4096aec`）
 - 轉換有掃描量上限，符號大量堆疊時改送純文字
 - 驗證：231 則過去回覆本機比對內容無遺漏；17 個樣本通過 Telegram 解析器
-- 未做：`sendRichMessage`。待實機確認顯示效果
+- 實機（iPhone）確認粗體、程式碼區塊正常；表格與舊版 Telegram app 的顯示待確認
 
 ## Links
 - Related spec: openspec/specs/gateway/spec.md

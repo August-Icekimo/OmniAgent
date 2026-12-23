@@ -203,14 +203,19 @@ func (t *tgRenderer) blockLine(line string) string {
 	return t.renderInline([]rune(line), nil)
 }
 
-func (t *tgRenderer) tableRow(line string, stack []string) string {
+// tableCells 切出一列的儲存格（\| 是內文的直線），各自套行內格式。
+func (t *tgRenderer) tableCells(line string, stack []string) []string {
 	line = strings.TrimSpace(line)
 	line = strings.TrimSuffix(strings.TrimPrefix(line, "|"), "|")
 	cells := strings.Split(strings.ReplaceAll(line, `\|`, "\x00"), "|")
 	for i, c := range cells {
 		cells[i] = t.renderInline([]rune(strings.TrimSpace(strings.ReplaceAll(c, "\x00", "|"))), stack)
 	}
-	row := strings.Join(cells, " ｜ ")
+	return cells
+}
+
+func (t *tgRenderer) tableRow(line string, stack []string) string {
+	row := strings.Join(t.tableCells(line, stack), " ｜ ")
 	if len(stack) > 0 && strings.TrimSpace(row) != "" {
 		return openTags(stack) + row + closeTags(stack)
 	}
@@ -472,4 +477,141 @@ func (t *tgRenderer) parseLink(r []rune, i int) (label, url string, end int, ok 
 // stripMarks：連結文字裡的粗體／程式碼標記去掉，不再巢狀。
 func (t *tgRenderer) stripMarks(s string) string {
 	return tgUnescaper.Replace(tgTagRe.ReplaceAllString(t.renderInline([]rune(s), []string{"a"}), ""))
+}
+
+// --- 含表格的回覆：sendRichMessage（Bot API 10.1）---
+
+// 官方上限：32768 字元、500 區塊（表格每列算一個）、表格 20 欄。這裡取保守值，超過就走一般訊息。
+const (
+	tgRichMaxText   = 16000
+	tgRichMaxBlocks = 400
+	tgRichMaxCols   = 20
+)
+
+// telegramRichHTML 把含表格的回覆轉成 rich message 的 HTML；沒有表格或不適合時回空字串。
+// 刻意不用它的 markdown 欄位：那個格式允許夾帶 HTML 按鈕、外部媒體與公式，模型輸出不可信，這裡一律先跳脫。
+func telegramRichHTML(text string) string {
+	if utf16Len(text) > tgRichMaxText {
+		return ""
+	}
+	t := &tgRenderer{}
+	html, ok := t.richBlocks(text)
+	if !ok || t.steps > tgMaxSteps {
+		return ""
+	}
+	return html
+}
+
+func (t *tgRenderer) richBlocks(text string) (string, bool) {
+	lines := strings.Split(text, "\n")
+	var out, para []string
+	blocks, tables := 0, 0
+	add := func(s string) {
+		out = append(out, s)
+		blocks++
+	}
+	flush := func() {
+		if len(para) > 0 {
+			add("<p>" + strings.Join(para, "<br>") + "</p>")
+			para = nil
+		}
+	}
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if m := tgFenceRe.FindStringSubmatch(line); m != nil {
+			start := i
+			for i++; i < len(lines) && !fenceCloses(lines[i], m[1]); i++ {
+			}
+			flush()
+			if code := t.blocks(strings.Join(lines[start:min(i+1, len(lines))], "\n")); code != "" {
+				add(code)
+			}
+			continue
+		}
+		if strings.Contains(line, "|") && i+1 < len(lines) && tgTableRe.MatchString(lines[i+1]) {
+			flush()
+			align := tableAlign(lines[i+1])
+			if len(align) > tgRichMaxCols {
+				return "", false
+			}
+			table := "<table bordered striped>" + richRow("th", t.tableCells(line, nil), align)
+			for i += 2; i < len(lines) && strings.Contains(lines[i], "|"); i++ {
+				table += richRow("td", t.tableCells(lines[i], nil), align)
+				blocks++
+			}
+			i--
+			tables++
+			add(table + "</table>")
+			continue
+		}
+		if tgQuoteRe.MatchString(line) {
+			flush()
+			var quote []string
+			for ; i < len(lines); i++ {
+				m := tgQuoteRe.FindStringSubmatch(lines[i])
+				if m == nil {
+					break
+				}
+				quote = append(quote, t.blockLine(m[1]))
+			}
+			i--
+			if body := strings.Join(quote, "<br>"); strings.Trim(body, "<br> ") != "" {
+				add("<blockquote>" + body + "</blockquote>")
+			}
+			continue
+		}
+		if m := tgHeadingRe.FindStringSubmatch(line); m != nil {
+			flush()
+			add("<h3>" + t.renderInline([]rune(m[1]), nil) + "</h3>")
+			continue
+		}
+		if tgRuleRe.MatchString(line) {
+			flush()
+			add("<hr/>")
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			flush()
+			continue
+		}
+		// 清單維持「•」文字行，和一般訊息一致；行首縮排在 HTML 會被吃掉，改用 &nbsp;
+		body := strings.TrimLeft(line, " \t")
+		para = append(para, strings.Repeat("&nbsp;", len(line)-len(body))+t.blockLine(body))
+	}
+	flush()
+	return strings.Join(out, ""), tables > 0 && blocks <= tgRichMaxBlocks
+}
+
+func tableAlign(sep string) []string {
+	sep = strings.TrimSpace(sep)
+	cols := strings.Split(strings.TrimSuffix(strings.TrimPrefix(sep, "|"), "|"), "|")
+	for i, c := range cols {
+		c = strings.TrimSpace(c)
+		switch l, r := strings.HasPrefix(c, ":"), strings.HasSuffix(c, ":"); {
+		case l && r:
+			cols[i] = "center"
+		case r:
+			cols[i] = "right"
+		default:
+			cols[i] = "left"
+		}
+	}
+	return cols
+}
+
+// richRow：欄數以分隔線那列為準；少的補空格，多的併進最後一欄，內容不丟。
+func richRow(tag string, cells, align []string) string {
+	if n := len(align); len(cells) > n {
+		cells = append(cells[:n-1:n-1], strings.Join(cells[n-1:], " | "))
+	}
+	var b strings.Builder
+	b.WriteString("<tr>")
+	for i, a := range align {
+		c := ""
+		if i < len(cells) {
+			c = cells[i]
+		}
+		b.WriteString("<" + tag + ` align="` + a + `">` + c + "</" + tag + ">")
+	}
+	return b.String() + "</tr>"
 }

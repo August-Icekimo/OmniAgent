@@ -560,14 +560,8 @@ func buildTelegramPayloads(chatID, text string, opts *SendOptions) []map[string]
 			payload[plainTextKey] = chunk.Plain
 		}
 		// reply 標注只掛首段（hermes 的 "first" 模式），避免一串重複引用框。
-		// allow_sending_without_reply：原訊息被刪時自動退化為普通訊息，免重試。
-		if i == 0 && opts != nil && opts.ReplyToMessageID != "" {
-			if msgID, err := strconv.Atoi(opts.ReplyToMessageID); err == nil {
-				payload["reply_parameters"] = map[string]any{
-					"message_id":                  msgID,
-					"allow_sending_without_reply": true,
-				}
-			}
+		if i == 0 {
+			addTelegramReplyTo(payload, opts)
 		}
 		if i == len(chunks)-1 && opts != nil {
 			if kb := buildTelegramInlineKeyboard(opts.QuickReplies); kb != nil {
@@ -585,8 +579,44 @@ func sendTelegramMessage(chatID, text string, opts *SendOptions) error {
 		return fmt.Errorf("TELEGRAM_BOT_TOKEN not set")
 	}
 
-	return postTelegramPayloads(fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token),
-		buildTelegramPayloads(chatID, text, opts))
+	return deliverTelegram(fmt.Sprintf("https://api.telegram.org/bot%s/", token), chatID, text, opts)
+}
+
+// deliverTelegram：含表格的回覆用 sendRichMessage（一般訊息沒有表格）；被拒（4xx，429 除外）就退回一般訊息。
+func deliverTelegram(base, chatID, text string, opts *SendOptions) error {
+	if html := telegramRichHTML(text); html != "" {
+		payload := map[string]any{"chat_id": chatID, "rich_message": map[string]any{"html": html}}
+		addTelegramReplyTo(payload, opts)
+		if opts != nil {
+			if kb := buildTelegramInlineKeyboard(opts.QuickReplies); kb != nil {
+				payload["reply_markup"] = kb
+			}
+		}
+		status, body, err := postTelegramOnce(base+"sendRichMessage", payload)
+		switch {
+		case err != nil:
+			return newNetworkDeliveryError(err)
+		case status == http.StatusOK:
+			return nil
+		case status == http.StatusTooManyRequests || status >= 500:
+			return newHTTPDeliveryError(status, body)
+		}
+		log.Printf("Telegram: rich message rejected (%d), falling back to sendMessage: %s", status, body)
+	}
+	return postTelegramPayloads(base+"sendMessage", buildTelegramPayloads(chatID, text, opts))
+}
+
+// addTelegramReplyTo 掛上 reply 標注。allow_sending_without_reply：原訊息被刪時自動退化為普通訊息，免重試。
+func addTelegramReplyTo(payload map[string]any, opts *SendOptions) {
+	if opts == nil || opts.ReplyToMessageID == "" {
+		return
+	}
+	if msgID, err := strconv.Atoi(opts.ReplyToMessageID); err == nil {
+		payload["reply_parameters"] = map[string]any{
+			"message_id":                  msgID,
+			"allow_sending_without_reply": true,
+		}
+	}
 }
 
 func postTelegramPayloads(url string, payloads []map[string]any) error {
