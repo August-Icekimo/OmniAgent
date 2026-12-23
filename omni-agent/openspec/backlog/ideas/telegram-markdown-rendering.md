@@ -35,7 +35,7 @@ gateway 送 Telegram 時沒有設定 `parse_mode`，一律是純文字；模型�
 - brain 原本會刪掉所有程式碼區塊，改成只有跑過 terminal 的那一輪才刪（`4096aec`）
 - 轉換有掃描量上限，符號大量堆疊時改送純文字
 - 驗證：231 則過去回覆本機比對內容無遺漏；17 個樣本通過 Telegram 解析器
-- 實機（iPhone）確認粗體、程式碼區塊正常；表格與舊版 Telegram app 的顯示待確認
+- 2026-12-24 admin 以 iPhone 實機驗收通過：粗體、清單、程式碼區塊、表格；舊版 Telegram app 的顯示未確認
 
 ## Links
 - Related spec: openspec/specs/gateway/spec.md
