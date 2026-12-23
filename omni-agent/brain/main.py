@@ -635,6 +635,7 @@ async def _execute_conversation(
     confirmation_received: bool = False,
     resume_messages=None,
     resume_iterations: int = 0,
+    resume_initiator_role: str | None = None,
     cancel_check=None,
     chat_id: str | None = None,
     chat_kind: str = "dm",
@@ -728,6 +729,7 @@ async def _execute_conversation(
         "confirmation_received": confirmation_received,
         "resume_tools": resume_tools,
         "tool_iterations": resume_iterations,
+        "resume_initiator_role": resume_initiator_role if resume_tools else None,
     }
 
     # cancel-aware 執行：graph 跑在 task 上，有 cancel_check 時定期輪詢撤回訊號。
@@ -813,6 +815,7 @@ async def chat(msg: StandardMessage):
     confirmation_received = False
     resume_messages = None          # 確認後恢復執行的對話（含待批准的 tool_calls）
     resume_iterations = 0
+    resume_initiator_role = None
 
     # 0.5. 處理語音 STT
     stt_echo = ""
@@ -852,6 +855,7 @@ async def chat(msg: StandardMessage):
                 confirmation_received = True
                 resume_messages = pdata.get("messages")
                 resume_iterations = pdata.get("tool_iterations", 0)
+                resume_initiator_role = pdata.get("initiator_role")
 
     # 2. 組合 user content 後交由共用核心執行（與 /turn 同一條路徑）
     if msg.attachment:
@@ -870,6 +874,7 @@ async def chat(msg: StandardMessage):
             confirmation_received=confirmation_received,
             resume_messages=resume_messages,
             resume_iterations=resume_iterations,
+            resume_initiator_role=resume_initiator_role,
         )
 
         if result["multimodal_failed"]:
@@ -1004,6 +1009,7 @@ async def _process_turn_core(req: TurnRequest):
         resume_messages = None
         resume_iterations = 0
         ckey = _confirm_key(turn_user_id, req.chat_id, req.chat_kind)
+        resume_initiator_role = None
         # 確認文字與執行身分必須是同一個人（見 pick_confirm_text）
         confirm_text = pick_confirm_text(plain_by_msg, is_group)
         if pool and confirm_text is not None and not is_confirm_question(confirm_text):
@@ -1032,6 +1038,7 @@ async def _process_turn_core(req: TurnRequest):
                     confirmation_received = True
                     resume_messages = pdata.get("messages")
                     resume_iterations = pdata.get("tool_iterations", 0)
+                    resume_initiator_role = pdata.get("initiator_role")
 
         # 整個 turn 都是「沒點名、只因 pending 才放行」的確認詞，pending 卻已不在（別人先回掉）：
         # 這些本來就是群組閒聊，靜默收尾（空 result → gateway 標 delivered、不送訊息）。
@@ -1061,6 +1068,7 @@ async def _process_turn_core(req: TurnRequest):
             confirmation_received=confirmation_received,
             resume_messages=resume_messages,
             resume_iterations=resume_iterations,
+            resume_initiator_role=resume_initiator_role,
             cancel_check=cancel_check,
         )
 

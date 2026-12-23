@@ -94,6 +94,7 @@ class AgentState(TypedDict):
     pending_source_links: Optional[List[str]]
     # 寫入型工具確認往返：恢復執行旗標 + 待持久化的 pending（給 main.py 存 confirm:pending）
     resume_tools: bool
+    resume_initiator_role: Optional[str]  # 恢復執行時，當初發起這批 tool_calls 的人的角色
     pending_tools: Optional[Dict[str, Any]]
     # 回覆附的可點選選項 [{label, text}]（確認往返時為「好，繼續／取消」；reply-quick-options）
     reply_options: Optional[List[Dict[str, str]]]
@@ -367,19 +368,20 @@ async def tools_node(state: AgentState):
     source_links = list(state.get("pending_source_links") or [])
     out: dict = {"tool_iterations": state.get("tool_iterations", 0) + 1}
 
+    # 恢復執行時，發起人與確認人都要有權限：成員發起、admin 按「好」不能讓原本該擋下的工具變成 admin 身分執行
+    initiator_role = state.get("resume_initiator_role") if confirmed else None
+
+    def _allowed(name: str) -> bool:
+        return tool_allowed(name, state.get("user_role")) and (
+            not initiator_role or tool_allowed(name, initiator_role))
+
+    # --- 執行任何工具之前先檢查整批：恢復時整批重跑，先執行一部分才暫停會重複執行 ---
+    to_confirm: list[str] = []
     for tc in tool_calls:
         name, args = tc.name, (tc.arguments or {})
-
-        # --- 權限把關：模型就算呼叫了沒提供的工具，也在執行前擋下 ---
-        if not tool_allowed(name, state.get("user_role")):
-            logger.warning("tools_node DENIED tool %s for role=%s", name, state.get("user_role"))
-            messages.append(Message(
-                role=Role.TOOL, content=f"[{name}] 權限不足：這個工具只有管理員能用。請直接告訴使用者需要請管理員處理。",
-                tool_call_id=tc.id, name=name,
-            ))
-            continue
-
-        # --- 安全把關：terminal 危險命令封鎖（沙箱已隔離；不再要求 admin 同意）---
+        if not _allowed(name):
+            continue  # 下面的執行迴圈回填「權限不足」
+        # 安全把關：terminal 危險命令封鎖（沙箱已隔離；不再要求 admin 同意）
         if name == "terminal":
             from skills.terminal import is_dangerous
             command = str(args.get("command") or "")
@@ -389,18 +391,36 @@ async def tools_node(state: AgentState):
                 out["messages"] = messages
                 out["final_reply"] = f"這個命令太危險了（{danger}），我不能幫你跑。"
                 return out
+        if tool_needs_confirmation(name, args):
+            to_confirm.append(_describe_tool(name, args))
 
-        # --- 寫入型工具：執行前確認往返 ---
-        if tool_needs_confirmation(name, args) and not confirmed:
-            out["messages"] = messages
-            out["final_reply"] = f"好的，我準備幫你「{_describe_tool(name, args)}」。這會變更系統狀態，請問這樣可以嗎？"
-            out["reply_options"] = CONFIRM_OPTIONS
-            out["pending_tools"] = {
-                "messages": serialize_messages(resume_snapshot),
-                "tool_iterations": state.get("tool_iterations", 0),
-                "initiator_role": state.get("user_role"),  # 群組：admin 發起的只有 admin 能確認／取消
-            }
-            return out
+    # 寫入型工具：執行前確認往返。一次「好」會放行整批，所以每一項都要列給使用者看
+    if to_confirm and not confirmed:
+        out["messages"] = messages
+        if len(to_confirm) == 1:
+            out["final_reply"] = f"好的，我準備幫你「{to_confirm[0]}」。這會變更系統狀態，請問這樣可以嗎？"
+        else:
+            items = "\n".join(f"{i}. {d}" for i, d in enumerate(to_confirm, 1))
+            out["final_reply"] = f"好的，我準備幫你做這 {len(to_confirm)} 件事：\n{items}\n這些會變更系統狀態，請問全部都可以嗎？"
+        out["reply_options"] = CONFIRM_OPTIONS
+        out["pending_tools"] = {
+            "messages": serialize_messages(resume_snapshot),
+            "tool_iterations": state.get("tool_iterations", 0),
+            "initiator_role": state.get("user_role"),  # 群組：admin 發起的只有 admin 能確認／取消
+        }
+        return out
+
+    for tc in tool_calls:
+        name, args = tc.name, (tc.arguments or {})
+
+        # --- 權限把關：模型就算呼叫了沒提供的工具，也在執行前擋下 ---
+        if not _allowed(name):
+            logger.warning("tools_node DENIED tool %s for role=%s initiator=%s", name, state.get("user_role"), initiator_role)
+            messages.append(Message(
+                role=Role.TOOL, content=f"[{name}] 權限不足：這個工具只有管理員能用。請直接告訴使用者需要請管理員處理。",
+                tool_call_id=tc.id, name=name,
+            ))
+            continue
 
         # --- 執行 ---
         result = await execute_tool(name, args, state["model_router"], confirmed=confirmed)
