@@ -542,14 +542,22 @@ func buildTelegramInlineKeyboard(options []ReplyOption) map[string]any {
 	return map[string]any{"inline_keyboard": [][]map[string]any{row}}
 }
 
+// plainTextKey：payload 內暫存原文，供格式被拒時退回純文字；送出前移除，不會傳給 Telegram。
+const plainTextKey = "_plain"
+
 // buildTelegramPayloads 切段成 sendMessage payload：reply 標注只掛首段，Inline Keyboard 只掛最後一段。
 func buildTelegramPayloads(chatID, text string, opts *SendOptions) []map[string]any {
-	chunks := chunkTextUTF16(text, telegramChunkSize)
+	chunks := telegramChunks(text, telegramChunkSize)
 	payloads := make([]map[string]any, 0, len(chunks))
 	for i, chunk := range chunks {
 		payload := map[string]any{
 			"chat_id": chatID,
-			"text":    chunk,
+			"text":    chunk.Plain,
+		}
+		if chunk.HTML != "" {
+			payload["text"] = chunk.HTML
+			payload["parse_mode"] = "HTML"
+			payload[plainTextKey] = chunk.Plain
 		}
 		// reply 標注只掛首段（hermes 的 "first" 模式），避免一串重複引用框。
 		// allow_sending_without_reply：原訊息被刪時自動退化為普通訊息，免重試。
@@ -577,30 +585,47 @@ func sendTelegramMessage(chatID, text string, opts *SendOptions) error {
 		return fmt.Errorf("TELEGRAM_BOT_TOKEN not set")
 	}
 
-	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
+	return postTelegramPayloads(fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token),
+		buildTelegramPayloads(chatID, text, opts))
+}
 
+func postTelegramPayloads(url string, payloads []map[string]any) error {
 	var firstErr error
-	for _, payload := range buildTelegramPayloads(chatID, text, opts) {
-		jsonBody, _ := json.Marshal(payload)
-		resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonBody))
+	for _, payload := range payloads {
+		plain, formatted := payload[plainTextKey]
+		delete(payload, plainTextKey)
+		status, body, err := postTelegramOnce(url, payload)
+		if err == nil && status == http.StatusBadRequest && formatted {
+			// 400＝Telegram 沒收下（多半是格式解析失敗）→ 同一段改送純文字，不會重複
+			log.Printf("Telegram: formatted message rejected, resending as plain text: %s", body)
+			payload["text"] = plain
+			delete(payload, "parse_mode")
+			status, body, err = postTelegramOnce(url, payload)
+		}
+		if firstErr != nil {
+			continue
+		}
 		if err != nil {
-			if firstErr == nil {
-				firstErr = newNetworkDeliveryError(err)
-			}
-			continue
+			firstErr = newNetworkDeliveryError(err)
+		} else if status != http.StatusOK {
+			firstErr = newHTTPDeliveryError(status, body)
 		}
-		if resp.StatusCode != http.StatusOK {
-			respBody, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if firstErr == nil {
-				firstErr = newHTTPDeliveryError(resp.StatusCode, string(respBody))
-			}
-			continue
-		}
-		resp.Body.Close()
 	}
-
 	return firstErr
+}
+
+func postTelegramOnce(url string, payload map[string]any) (int, string, error) {
+	jsonBody, err := json.Marshal(payload)
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := http.Post(url, "application/json", bytes.NewBuffer(jsonBody))
+	if err != nil {
+		return 0, "", err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(body), nil
 }
 
 // AnswerTelegramCallback 回應按鈕點擊（不回應的話按鈕會持續轉圈）。best-effort。

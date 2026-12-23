@@ -67,6 +67,22 @@ When a reply carries options (`turns.options`, `[{label, text}]`), the gateway m
 - **WHEN** the platform has no button support (iMessage) or options are absent/invalid
 - **THEN** the reply is delivered as plain text, unchanged.
 
+### Requirement: Telegram Message Formatting
+Markdown in replies must be converted to Telegram HTML (`parse_mode=HTML`) before delivery. LINE output is unchanged.
+
+#### Scenario: Supported Markdown
+- **WHEN** a reply contains bold, italic, strikethrough, links, code, or block quotes
+- **THEN** they must be rendered with the matching Telegram entities
+- **AND** headings become bold, bullets become `•`, and table rows become one line per row separated by `｜`
+
+#### Scenario: Ambiguous or Unclosed Markup
+- **WHEN** symbols are not clearly Markdown (`a_b_c`, `2*3*4`, `*.go`, unclosed `**`)
+- **THEN** the text must be delivered unchanged
+
+#### Scenario: Formatting Rejected
+- **WHEN** Telegram answers HTTP 400 to a formatted chunk, or the chunk is too complex to convert
+- **THEN** the same chunk must be sent as plain text
+
 ### Requirement: Group Chat Participation
 The gateway must treat each conversation space (DM or group) as a `chats` row and only let Cindy speak in groups when addressed.
 
