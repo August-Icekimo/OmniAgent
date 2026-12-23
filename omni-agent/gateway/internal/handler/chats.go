@@ -200,10 +200,13 @@ var confirmWords = map[string]bool{
 	"取消": true, "不要": true, "不用": true, "不用了": true, "算了": true, "no": true, "n": true, "cancel": true,
 }
 
+// questionMarks：問號的各種寫法（含 emoji），須與 brain/agent/confirm.py 的 _QUESTION_MARKS 一致。
+const questionMarks = "?？❓❔⁇⁈⁉"
+
 // isConfirmReply：整句（只留文字與數字、小寫）等於同意／取消詞。帶問號（「好？」）是反問、
 // 帶 @ 是在叫別人（「@❤️ 好」顯示名稱全被剝掉也一樣），都不算。這條路徑本來就沒點名 Cindy。
 func isConfirmReply(text string) bool {
-	if strings.ContainsAny(text, "?？@") {
+	if strings.ContainsAny(text, questionMarks+"@") {
 		return false
 	}
 	var b strings.Builder
