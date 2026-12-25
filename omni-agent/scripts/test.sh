@@ -36,7 +36,7 @@ in_brain_db() {
 run "gateway" "$REPO/omni-agent/scripts/with-test-db.sh" go -C "$REPO/omni-agent/gateway" test -count=1 ./...
 
 if podman image exists "$IMAGE"; then
-    for t in confirm_cases confirm_safety reply_options reply_sanitize terminal; do
+    for t in confirm_cases confirm_safety reply_options reply_sanitize router terminal; do
         run "test_$t.py" in_brain "test_$t.py"
     done
     run "test_turn_failures.py" in_brain_db test_turn_failures.py

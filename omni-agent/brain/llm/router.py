@@ -304,35 +304,24 @@ class ModelRouter:
             started = time.monotonic()
             try:
                 # 執行對話
-                try:
-                    response = await client.chat(
-                        messages,
-                        system_prompt=system_prompt,
-                        temperature=target_temperature,
-                        max_tokens=target_max_tokens,
-                        thinking_budget=target_thinking_budget,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                        model=target_model
-                    )
-                except TypeError:
-                    # 處理不支持 thinking_budget 的 Client
-                    response = await client.chat(
-                        messages,
-                        system_prompt=system_prompt,
-                        temperature=target_temperature,
-                        max_tokens=target_max_tokens,
-                        tools=tools,
-                        tool_choice=tool_choice,
-                    )
-                
+                response = await client.chat(
+                    messages,
+                    system_prompt=system_prompt,
+                    temperature=target_temperature,
+                    max_tokens=target_max_tokens,
+                    thinking_budget=target_thinking_budget,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                    model=target_model
+                )
+
                 self._record_usage(
                     provider=target, model=response.model or target_model, caller=caller,
                     ok=True, fallback=fallback_triggered, started=started, usage=response.usage,
                 )
 
-                # 如果是退路觸發的，加上思考表情符號
-                if fallback_triggered:
+                # 如果是退路觸發的，加上思考表情符號；空回覆不加，呼叫端靠空字串判斷失敗
+                if fallback_triggered and response.content and response.content.strip():
                     response.content = "🤔 " + response.content
 
                 return response

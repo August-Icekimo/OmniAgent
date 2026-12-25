@@ -542,7 +542,9 @@ async def reporter_node(state: AgentState):
     reply = response.content
     if not reply or len(reply.strip()) == 0:
         reply = f"嗯……我看到了這個：{analysis}"
-    return {"final_reply": reply, "last_usage": response.usage}
+    # fallback 換手後要同步，否則 footer 與對話紀錄的模型名稱會標錯
+    return {"final_reply": reply, "last_usage": response.usage,
+            "selected_provider": response.provider or state.get("selected_provider")}
 
 
 # --- Routing ---
