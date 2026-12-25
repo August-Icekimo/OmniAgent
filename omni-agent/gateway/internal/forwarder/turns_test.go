@@ -66,25 +66,19 @@ func expireSilence(t *testing.T, db *pgxpool.Pool) {
 	exec(t, db, "UPDATE turns SET silence_deadline = NOW() WHERE status = 'assembling'")
 }
 
-func turnStatus(t *testing.T, db *pgxpool.Pool, id string) string {
-	t.Helper()
-	return one[string](t, db, "SELECT status FROM turns WHERE id = $1", id)
-}
-
 type gotTurn struct {
 	ID, ChatID, ChatKind string
 	Texts                []string
 }
 
-// fakeBrain 收下 /turn 並回 status。
+// fakeBrain 收下 /turn 並回 202。
 type fakeBrain struct {
-	URL    string
-	status int
-	turns  []gotTurn
+	URL   string
+	turns []gotTurn
 }
 
 func newBrain(t *testing.T) *fakeBrain {
-	b := &fakeBrain{status: http.StatusAccepted}
+	b := &fakeBrain{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var p turnPayload
 		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
@@ -99,7 +93,7 @@ func newBrain(t *testing.T) *fakeBrain {
 			g.Texts = append(g.Texts, s.Text)
 		}
 		b.turns = append(b.turns, g)
-		w.WriteHeader(b.status)
+		w.WriteHeader(http.StatusAccepted)
 	}))
 	t.Cleanup(srv.Close)
 	b.URL = srv.URL
@@ -232,38 +226,61 @@ func TestWithdrawalRequest(t *testing.T) {
 	}
 }
 
-// brain 拒收或連不上：turn 標 failed，之後的訊息要能照常處理（目前不會自動重送原訊息）。
-func TestBrainFailureDoesNotBlockChat(t *testing.T) {
-	for _, down := range []bool{false, true} {
-		name := map[bool]string{false: "http 500", true: "unreachable"}[down]
+const unreachable = "http://127.0.0.1:1/turn"
+
+func wantFailureNotice(t *testing.T, db *pgxpool.Pool) {
+	t.Helper()
+	if s := one[string](t, db, "SELECT status || ':' || COALESCE(result, '') FROM turns"); s != "done:"+dispatchFailedReply {
+		t.Errorf("turn = %q, want done with the failure notice", s)
+	}
+}
+
+// brain 重建期間連不上：原訊息不能掉，等它回來再送，期間的新訊息併入同一個 turn。
+func TestUnreachableBrainIsRetried(t *testing.T) {
+	db, brain := testDB(t), newBrain(t)
+	chat, user := newChat(t, db, "dm"), uuid.New()
+	send(t, db, chat, user, "during rebuild")
+	assembleTurns(db)
+	expireSilence(t, db)
+	if !dispatchDueTurn(db, unreachable) {
+		t.Fatal("nothing dispatched")
+	}
+	if dispatchDueTurn(db, brain.URL) {
+		t.Fatal("retried without waiting")
+	}
+	send(t, db, chat, user, "still there?")
+	wantTexts(t, brain.dispatchOne(t, db), "during rebuild", "still there?")
+}
+
+func TestUnreachableBrainGivesUpWithNotice(t *testing.T) {
+	db := testDB(t)
+	send(t, db, newChat(t, db, "dm"), uuid.New(), "a")
+	assembleTurns(db)
+	expireSilence(t, db)
+	exec(t, db, "UPDATE turns SET created_at = NOW() - make_interval(secs => $1)", dispatchGiveUpSeconds()+1)
+	dispatchDueTurn(db, unreachable)
+	wantFailureNotice(t, db)
+}
+
+// brain 可能已經收下：不重送（避免動作做兩次），但要通知使用者，之後的訊息照常處理。
+func TestAmbiguousBrainFailureIsNotRetried(t *testing.T) {
+	for name, h := range map[string]http.HandlerFunc{
+		"http 500":           func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) },
+		"connection dropped": func(w http.ResponseWriter, r *http.Request) { panic(http.ErrAbortHandler) },
+	} {
 		t.Run(name, func(t *testing.T) {
 			db, brain := testDB(t), newBrain(t)
+			srv := httptest.NewServer(h)
+			defer srv.Close()
 			chat, user := newChat(t, db, "dm"), uuid.New()
-			send(t, db, chat, user, "lost")
+			send(t, db, chat, user, "a")
 			assembleTurns(db)
 			expireSilence(t, db)
-			url := brain.URL
-			if down {
-				url = "http://127.0.0.1:1/turn"
-			}
-			brain.status = http.StatusInternalServerError
-			if !dispatchDueTurn(db, url) {
-				t.Fatal("nothing dispatched")
-			}
-			id := one[string](t, db, "SELECT id::text FROM turns")
-			if s := turnStatus(t, db, id); s != "failed" {
-				t.Fatalf("turn status = %q, want failed", s)
-			}
+			dispatchDueTurn(db, srv.URL)
+			wantFailureNotice(t, db)
 
-			brain.status = http.StatusAccepted
 			send(t, db, chat, user, "next")
-			g := brain.dispatchOne(t, db)
-			if g.Texts[len(g.Texts)-1] != "next" {
-				t.Errorf("next message not dispatched: %q", g.Texts)
-			}
-			if s := turnStatus(t, db, g.ID); s != "processing" {
-				t.Errorf("new turn status = %q", s)
-			}
+			wantTexts(t, brain.dispatchOne(t, db), "next")
 		})
 	}
 }

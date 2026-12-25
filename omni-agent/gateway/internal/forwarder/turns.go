@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
@@ -25,6 +27,14 @@ func turnCeilingSeconds() int { return envInt("TURN_CEILING_SECONDS", 30) }
 
 // 投遞重試上限：達此次數仍失敗（或遇終局錯誤）→ 標 undeliverable（dead-letter）。
 const maxDeliveryAttempts = 5
+
+// 派送重試：brain 連不上（多半在重建或重啟）時，每隔 dispatchRetrySeconds 再送，
+// 自 turn 建立起超過 TURN_DISPATCH_RETRY_SECONDS 才放棄並通知使用者。
+const dispatchRetrySeconds = 5
+
+func dispatchGiveUpSeconds() int { return envInt("TURN_DISPATCH_RETRY_SECONDS", 300) }
+
+const dispatchFailedReply = "抱歉，我剛剛出了點狀況，沒能處理你的訊息，麻煩再傳一次。"
 
 // deliveryBackoff 由「已嘗試次數」算下次重試的退避：指數 base 5s、上限 300s。
 // attempts=1→5s, 2→10s, 3→20s, 4→40s（attempts 達 maxDeliveryAttempts 時不再排程，改 undeliverable）。
@@ -232,8 +242,12 @@ func dispatchDueTurn(db *pgxpool.Pool, turnURL string) bool {
 	resp, err := http.Post(turnURL, "application/json", bytes.NewReader(body))
 	if err != nil {
 		log.Printf("turn dispatch: brain POST failed (turn=%s): %v", turnID, err)
-		failTurnLineReply(db, ctx, messages)
-		_, _ = tx.Exec(ctx, "UPDATE turns SET status = 'failed', updated_at = NOW() WHERE id = $1", turnID)
+		// 只有連線沒建立時才重送：其他錯誤（如回應途中斷線）brain 可能已收下，重送會重複執行動作。
+		var opErr *net.OpError
+		neverSent := errors.As(err, &opErr) && opErr.Op == "dial"
+		if !neverSent || !requeueTurn(tx, ctx, turnID) {
+			failTurnWithNotice(tx, ctx, turnID)
+		}
 		tx.Commit(ctx)
 		return true
 	}
@@ -242,8 +256,7 @@ func dispatchDueTurn(db *pgxpool.Pool, turnURL string) bool {
 	// 解耦：brain 接受 turn 後回 202/200 立即返回，實際結果稍後寫入 turns.result。
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		log.Printf("turn dispatch: brain returned %d (turn=%s)", resp.StatusCode, turnID)
-		failTurnLineReply(db, ctx, messages)
-		_, _ = tx.Exec(ctx, "UPDATE turns SET status = 'failed', updated_at = NOW() WHERE id = $1", turnID)
+		failTurnWithNotice(tx, ctx, turnID)
 		tx.Commit(ctx)
 		return true
 	}
@@ -374,17 +387,27 @@ func markTurnDelivered(tx pgx.Tx, ctx context.Context, turnID string) {
 	_, _ = tx.Exec(ctx, "UPDATE message_queue SET status = 'done' WHERE turn_id = $1", turnID)
 }
 
-// failTurnLineReply 在 turn 失敗時，用最後一則訊息把該使用者的 LINE pending
-// 取件按鈕轉為 error，避免使用者點按後永久等待。
-func failTurnLineReply(db *pgxpool.Pool, ctx context.Context, messages []json.RawMessage) {
-	if len(messages) == 0 {
-		return
+// requeueTurn 把沒送出去的 turn 退回組裝狀態、稍後再送；期間的新訊息會併入同一個 turn。
+// 已超過重試期限則不動並回 false。
+func requeueTurn(tx pgx.Tx, ctx context.Context, turnID string) bool {
+	tag, err := tx.Exec(ctx, `
+		UPDATE turns
+		SET status = 'assembling', updated_at = NOW(),
+		    silence_deadline = NOW() + make_interval(secs => $2),
+		    hard_deadline = NOW() + make_interval(secs => $2)
+		WHERE id = $1 AND created_at > NOW() - make_interval(secs => $3)
+	`, turnID, dispatchRetrySeconds, dispatchGiveUpSeconds())
+	return err == nil && tag.RowsAffected() == 1
+}
+
+// failTurnWithNotice 放棄派送：以道歉訊息當結果，交給 deliverDoneTurn 投遞
+// （沿用投遞重試與 LINE 取件按鈕），訊息也會跟著收尾，不會留在 pending。
+func failTurnWithNotice(tx pgx.Tx, ctx context.Context, turnID string) {
+	if _, err := tx.Exec(ctx, `
+		UPDATE turns SET status = 'done', result = $2, commit_passed = true, updated_at = NOW() WHERE id = $1
+	`, turnID, dispatchFailedReply); err != nil {
+		log.Printf("turn dispatch: mark failed turn (turn=%s): %v", turnID, err)
 	}
-	var last model.StandardMessage
-	if err := json.Unmarshal(messages[len(messages)-1], &last); err != nil {
-		return
-	}
-	failPendingLineReply(db, ctx, &last)
 }
 
 // stopTurnTyping 停掉 turn 內所有訊息的輸入指示器。
