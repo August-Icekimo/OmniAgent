@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 一次跑完所有離線測試：gateway（Go）＋ brain（在 brain image 裡、斷網、repo 唯讀掛載）。
-# 不連資料庫、不碰執行中的容器。測的是工作目錄的程式碼；image 只提供 Python 相依套件，
+# 需要資料庫的 Go 測試用拋棄式 PostgreSQL（with-test-db.sh），不碰正式資料庫與執行中的容器。測的是工作目錄的程式碼；image 只提供 Python 相依套件，
 # 改了 brain/requirements.txt 要先 rebuild。需要外部服務的測試見 AGENT.md「Testing」。
 # 用法：scripts/test.sh        換 image：BRAIN_IMAGE=... scripts/test.sh
 set -u
@@ -19,7 +19,7 @@ in_brain() {
 }
 
 # -count=1：不吃快取
-run "gateway" go -C "$REPO/omni-agent/gateway" test -count=1 ./...
+run "gateway" "$REPO/omni-agent/scripts/with-test-db.sh" go -C "$REPO/omni-agent/gateway" test -count=1 ./...
 
 if podman image exists "$IMAGE"; then
     for t in confirm_cases confirm_safety reply_options reply_sanitize terminal; do
