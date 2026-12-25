@@ -319,8 +319,10 @@ cp .env.example .env
 DB migrations auto-run from `db/migrations/*.sql` on first startup.
 
 ### Testing
-Gateway: Go unit tests (`cd gateway && go test ./...`). Brain: no automated runner — manual scripts (at repo root, one level above `omni-agent/`) + spec acceptance criteria:
+Run all offline tests before committing (Go gateway + brain scripts inside the brain image, no network, no DB):
 ```bash
-python ../test_router.py    # ModelRouter routing
-python ../test_self_id.py   # Cross-platform identity
+scripts/test.sh
 ```
+- Brain tests are plain scripts at repo root (`../test_*.py`), no pytest. New offline ones must be added to the list in `scripts/test.sh`.
+- Confirm-word rules exist in both `gateway/internal/handler/chats.go` and `brain/agent/confirm.py`; both are tested against `testdata/confirm_cases.json`. Change a rule → update the cases.
+- Not covered by the script (need network, API keys or a running stack; usage in the file header where present): `test_model_preflight.py`, `test_router.py` (prints only, no asserts), `test_self_id.py` (broken: imports the removed `oauth_gemini_client`), `test_video_fetch.py` (full), `test_vision_local.py`, `test_web_fetch.py`, `test_web_search.py`, `test_reply_options.py --e2e`, `test_terminal.py` with `SANDBOX_URL`.

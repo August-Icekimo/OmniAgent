@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 一次跑完所有離線測試：gateway（Go）＋ brain（在 brain image 裡、斷網、repo 唯讀掛載）。
+# 不連資料庫、不碰執行中的容器。測的是工作目錄的程式碼；image 只提供 Python 相依套件，
+# 改了 brain/requirements.txt 要先 rebuild。需要外部服務的測試見 AGENT.md「Testing」。
+# 用法：scripts/test.sh        換 image：BRAIN_IMAGE=... scripts/test.sh
+set -u
+REPO="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
+IMAGE="${BRAIN_IMAGE:-omni-agent-brain:latest}"
+failed=()
+
+run() {
+    local name="$1"; shift
+    echo "==> $name"
+    "$@" || failed+=("$name")
+}
+
+in_brain() {
+    podman run --rm --network none -v "$REPO:/repo:ro" -w /repo --entrypoint python "$IMAGE" -B "$@"
+}
+
+# -count=1：不吃快取
+run "gateway" go -C "$REPO/omni-agent/gateway" test -count=1 ./...
+
+if podman image exists "$IMAGE"; then
+    for t in confirm_cases confirm_safety reply_options reply_sanitize terminal; do
+        run "test_$t.py" in_brain "test_$t.py"
+    done
+    # 其餘部分要外網與 Gemini 額度，這裡只跑純邏輯
+    run "test_video_fetch.py（unit）" in_brain -c 'import test_video_fetch as t; t.unit()'
+else
+    echo "找不到 image $IMAGE，brain 測試沒有跑（先 podman compose build brain）" >&2
+    failed+=("brain（沒跑）")
+fi
+
+echo
+if [ ${#failed[@]} -gt 0 ]; then
+    printf '失敗：%s\n' "${failed[@]}"
+    exit 1
+fi
+echo "全部通過"
