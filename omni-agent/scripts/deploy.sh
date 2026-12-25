@@ -62,4 +62,4 @@ fi
 echo "==> 核對版本"
 scripts/check-drift.sh "$SVC" || die "已啟動，但版本對不上"
 echo "✓ $SVC 部署完成"
-[ "$old" = "$new" ] && echo "（image 沒有變化）" || echo "退版：$rollback"
+[ "$old" = "$new" ] && echo "（image 和線上相同，容器沒有重啟）" || echo "退版：$rollback"
