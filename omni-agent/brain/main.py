@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import logging
 import os
@@ -156,6 +157,44 @@ async def _transcribe_voice_local(attachment: AttachmentModel, model) -> dict:
         return {"success": False, "error": "Empty transcript"}
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+# 備援聽寫：Gemini 單次請求上限 20 MB，base64 會膨脹 1/3
+_CLOUD_STT_MAX_BYTES = 14 * 1024 * 1024
+_CLOUD_STT_TIMEOUT = 90.0
+_NO_SPEECH = "NO_SPEECH"
+_CLOUD_STT_PROMPT = (
+    "逐字聽寫這段語音，中文用繁體。只輸出聽到的內容，不要回答、不要翻譯、不要加說明。"
+    f"沒有人聲或完全聽不清楚時，只輸出 {_NO_SPEECH}，不要猜。"
+)
+
+
+async def _transcribe_voice_cloud(attachment: AttachmentModel, router) -> dict:
+    """本機 STT 失敗時的備援：把原始音訊交給能處理音訊的 provider（router 能力閘門，目前只有 gemini）聽寫。"""
+    try:
+        if os.path.getsize(attachment.local_path) > _CLOUD_STT_MAX_BYTES:
+            return {"success": False, "error": "audio too large for cloud STT"}
+        with open(attachment.local_path, "rb") as f:
+            data = base64.b64encode(f.read()).decode("ascii")
+        # LINE 給的 audio/x-m4a 不是標準型別
+        mime = "audio/mp4" if attachment.mime_type == "audio/x-m4a" else attachment.mime_type
+        response = await asyncio.wait_for(router.chat(
+            [Message(role=Role.USER, content=[
+                {"type": "audio", "mime_type": mime, "data": data},
+                {"type": "text", "text": _CLOUD_STT_PROMPT},
+            ])],
+            temperature=0, thinking_budget=0, caller="voice_stt_fallback",
+        ), timeout=_CLOUD_STT_TIMEOUT)
+        # 全部失敗時 router 回空字串，不 raise
+        if _NO_SPEECH in (response.content or ""):
+            return {"success": False, "error": "no speech"}
+        transcript = _clean_transcript(response.content or "")
+        if transcript:
+            return {"success": True, "transcript": transcript}
+        return {"success": False, "error": "Empty transcript"}
+    except Exception as e:
+        return {"success": False, "error": f"{type(e).__name__}: {e}"}
+
 
 class StandardMessage(BaseModel):
     """與 Gateway 的 StandardMessage{} 對齊。"""
@@ -965,10 +1004,16 @@ async def _process_turn_core(req: TurnRequest):
         plain_by_msg: list[tuple] = []
 
         for m in req.messages:
-            if m.message_type == "voice" and m.attachment and getattr(app.state, "stt_model", None):
-                stt = await _transcribe_voice_local(m.attachment, app.state.stt_model)
+            if m.message_type == "voice" and m.attachment:
+                stt, from_cloud = {"error": "local STT model not loaded"}, False
+                if getattr(app.state, "stt_model", None):
+                    stt = await _transcribe_voice_local(m.attachment, app.state.stt_model)
+                if not stt.get("success"):
+                    logger.warning(f"turn local STT failed (turn={turn_id}): {stt.get('error')}, trying cloud")
+                    stt, from_cloud = await _transcribe_voice_cloud(m.attachment, app.state.router), True
                 if stt.get("success"):
-                    plain_by_msg.append((m, stt["transcript"]))
+                    # 備援聽寫不能拿來確認動作：本機聽不出來的多半是雜音，不能讓模型猜出的「好」放行工具
+                    plain_by_msg.append((m, "" if from_cloud else stt["transcript"]))
                     texts.append(_tag(m, stt["transcript"]))
                     stt_echo = f"\n\n(🎙️ 聽寫：{stt['transcript']})"
                     asyncio.create_task(_save_voice_transcript(

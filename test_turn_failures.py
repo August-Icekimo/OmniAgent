@@ -5,13 +5,16 @@
 import asyncio
 import os
 import sys
+import tempfile
 import uuid
+from types import SimpleNamespace
 
 sys.path.insert(0, os.path.abspath('omni-agent/brain'))
 
 import asyncpg
 
 import main
+from llm.base import LLMResponse
 
 
 async def new_turn(pool, status='processing', age=0):
@@ -28,6 +31,59 @@ async def state(pool, tid):
 def request(tid, **msg):
     m = {'id': 'm', 'message_type': 'text', 'user_id': 'u', 'platform': 'telegram', 'text': 'hi', **msg}
     return main.TurnRequest(turn_id=str(tid), user_id='u', platform='telegram', messages=[m])
+
+
+async def voice(pool):
+    """本機聽寫失敗 → 備援聽寫；兩邊都失敗才請使用者重說。備援聽到的「好」不能放行待確認的動作。"""
+    with tempfile.NamedTemporaryFile(suffix='.m4a') as f:
+        f.write(b'x')
+        f.flush()
+        att = {'file_id': 'f', 'file_name': 'a.m4a', 'mime_type': 'audio/x-m4a', 'size_bytes': 1,
+               'local_path': f.name, 'media_type': 'voice'}
+        uid = str(uuid.uuid4())
+        for heard, local, content, resumed in (
+            ('幫我開燈', None, '幫我開燈', False),
+            ('好', None, '好', False),   # 備援聽到的「好」：當一般訊息
+            ('不該用到', '好', '好', True),  # 本機聽到的「好」：照常確認
+            ('NO_SPEECH', None, None, False),
+            ('', None, None, False),
+            (RuntimeError('down'), None, None, False),
+        ):
+            sent, seen = [], []
+
+            async def chat(messages, **kw):
+                sent.append(messages[0].content)
+                if isinstance(heard, Exception):
+                    raise heard
+                return LLMResponse(content=heard, model='g', provider='gemini')
+
+            async def local_stt(a, model):
+                return {'success': True, 'transcript': local} if local else {'success': False, 'error': 'x'}
+
+            async def conv(**kw):
+                seen.append(kw)
+                return {'cancelled': False, 'multimodal_failed': False, 'reply_text': 'r', 'model_used': 'm',
+                        'context_tokens': 0, 'context_length': 1}
+
+            main.app.state.router, main.app.state.stt_model = SimpleNamespace(chat=chat), object()
+            main._transcribe_voice_local, main._execute_conversation = local_stt, conv
+            await pool.execute('DELETE FROM home_context')
+            await pool.execute('INSERT INTO home_context (key, value) VALUES ($1, $2::jsonb)',
+                               f'confirm:pending:{uid}', '{"messages": [], "tool_iterations": 0}')
+            t = await new_turn(pool)
+            req = request(t, message_type='voice', text='', attachment=att, user_id=uid)
+            req.user_id = uid
+            await main._process_turn(req)
+            status, result = await state(pool, t)
+            assert status == 'done', (heard, status)
+            if content is None:
+                assert '聽不清楚' in result and not seen, (heard, result)
+            else:
+                assert seen[0]['user_content'] == content and '聽寫' in result, (heard, seen, result)
+                assert seen[0]['confirmation_received'] is resumed, (heard, local)
+            assert bool(sent) is (local is None)
+            if sent:
+                assert sent[0][0]['type'] == 'audio' and sent[0][0]['mime_type'] == 'audio/mp4'
 
 
 FAILED = ('done', main.TURN_FAILED_REPLY)
@@ -55,10 +111,7 @@ async def run(pool):
     assert await state(pool, t) == FAILED, await state(pool, t)
     print('timeout: ok')
 
-    t = await new_turn(pool)
-    await main._process_turn(request(t, message_type='voice', text=''))
-    status, result = await state(pool, t)
-    assert status == 'done' and '語音' in result, (status, result)
+    await voice(pool)
     print('voice: ok')
 
     # 週期收割只收過久的；啟動收割全收；其他狀態都不動

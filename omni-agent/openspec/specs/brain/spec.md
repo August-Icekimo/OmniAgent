@@ -95,7 +95,9 @@ The system must optimize voice message processing by transcribing audio locally 
 - **WHEN** a `StandardMessage` with `message_type: "voice"` is received
 - **THEN** the system must use a local CPU-based STT engine (e.g., faster-whisper) to transcribe the audio
 - **AND** if successful, inject the transcribed text into the message text, consume the attachment, and route it as a standard text message.
-- **AND** if it fails, fallback to passing the raw audio attachment to the graph for multimodal LLM processing.
+- **AND** if it fails on the `/turn` path (LINE / Telegram), send the raw audio to an audio-capable provider (currently Gemini) for transcription only, then continue as a text message.
+- **AND** a fallback transcript must not count as approval or cancellation of a pending confirmation.
+- **AND** if it fails on the `/chat` path, fallback to passing the raw audio attachment to the graph for multimodal LLM processing.
 
 ### Requirement: Turn Processing Failure Notice
 A turn accepted by the brain must always end with a reply to the user, without re-running it automatically.
@@ -106,5 +108,5 @@ A turn accepted by the brain must always end with a reply to the user, without r
 - **AND** turns left in `processing` by a previous process are finished this way at startup, before new turns are accepted.
 
 #### Scenario: Voice Transcription Failure
-- **WHEN** a turn contains only a voice message that cannot be transcribed
-- **THEN** the user is asked to repeat it or type instead (the `/turn` path does not pass the raw audio on to a multimodal model).
+- **WHEN** a turn contains only a voice message that neither the local engine nor the audio-capable provider can transcribe
+- **THEN** the user is asked to repeat it or type instead.
