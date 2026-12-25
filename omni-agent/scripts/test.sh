@@ -6,12 +6,16 @@
 set -u
 REPO="$(cd "$(dirname "$0")/../.." && pwd)" || exit 1
 IMAGE="${BRAIN_IMAGE:-omni-agent-brain:latest}"
-failed=()
+failed=() names=() pids=()
+LOGS="$(mktemp -d)" || exit 1
+trap 'rm -rf "$LOGS"' EXIT
 
+# 各項彼此獨立，同時跑；輸出先存檔，最後依序印出
 run() {
     local name="$1"; shift
-    echo "==> $name"
-    "$@" || failed+=("$name")
+    "$@" >"$LOGS/${#names[@]}" 2>&1 &
+    pids+=($!)
+    names+=("$name")
 }
 
 in_brain() {
@@ -31,6 +35,12 @@ else
     echo "找不到 image $IMAGE，brain 測試沒有跑（先 podman compose build brain）" >&2
     failed+=("brain（沒跑）")
 fi
+
+for i in "${!names[@]}"; do
+    wait "${pids[$i]}" || failed+=("${names[$i]}")
+    echo "==> ${names[$i]}"
+    cat "$LOGS/$i"
+done
 
 echo
 if [ ${#failed[@]} -gt 0 ]; then
