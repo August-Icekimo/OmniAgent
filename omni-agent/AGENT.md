@@ -318,6 +318,14 @@ cp .env.example .env
 
 DB migrations auto-run from `db/migrations/*.sql` on first startup.
 
+### Deploying
+```bash
+scripts/check-drift.sh            # Read-only: live DB schema vs db/migrations, running code vs working tree
+scripts/deploy.sh <service>       # tests + DB check → build → wait for idle → restart one service → health → verify
+```
+- Migrations are never applied automatically to an existing DB. Apply them by hand first; `deploy.sh` refuses while the schema differs.
+- `deploy.sh` keeps the replaced image as `:previous` and prints the rollback command.
+
 ### Testing
 Run all offline tests before committing (Go gateway + brain scripts inside the brain image, no external network; DB tests use a throwaway PostgreSQL):
 ```bash
