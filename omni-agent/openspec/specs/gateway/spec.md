@@ -106,3 +106,15 @@ The gateway must treat each conversation space (DM or group) as a `chats` row an
 - **WHEN** an unbound account addresses Cindy in an enabled group
 - **THEN** Cindy responds as a guest (no tools, no long-term memory) and a `stranger_knocks` row with `seen_in_chat` notifies admins
 - **AND** accounts the admin ignored are not answered.
+
+### Requirement: Turn Dispatch Failure Handling
+A turn that cannot be handed to the brain must be retried or answered, never dropped silently.
+
+#### Scenario: Brain Unreachable
+- **WHEN** the connection to the brain cannot be established (e.g. during a rebuild)
+- **THEN** the turn returns to `assembling` and is retried about every 5 seconds; messages arriving meanwhile join the same turn
+- **AND** once the turn is older than `TURN_DISPATCH_RETRY_SECONDS` (default 300), the user receives an apology asking them to resend.
+
+#### Scenario: Brain May Have Accepted the Turn
+- **WHEN** the brain answers with an error status or the connection drops after it was established
+- **THEN** the turn is not resent, to avoid running actions twice, and the user receives the apology.

@@ -292,7 +292,7 @@ Two Git repos. Both needed for full context.
 ### Common Commands (Debian Node)
 ```bash
 podman compose up -d --build          # Start all
-podman compose build brain && podman compose up -d brain  # Rebuild one
+scripts/deploy.sh brain               # Rebuild + restart one (see Deploying)
 podman compose logs -f brain          # Logs
 podman compose down                   # Stop all
 curl http://localhost:8086/health     # Gateway health
@@ -325,6 +325,12 @@ scripts/deploy.sh <service>       # tests + DB check → build → wait for idle
 ```
 - Migrations are never applied automatically to an existing DB. Apply them by hand first; `deploy.sh` refuses while the schema differs.
 - `deploy.sh` keeps the replaced image as `:previous` and prints the rollback command.
+
+### Turn Failure Behaviour
+A failed turn must always produce a reply; never leave it silently `failed`. (Deliberate silence, e.g. unaddressed group chatter, is not a failure.)
+- Brain unreachable (connection never made): gateway requeues the turn and retries about every 5s, up to `TURN_DISPATCH_RETRY_SECONDS` (default 300), then sends an apology.
+- Brain may already have accepted it (error status, dropped connection), or processing raised / timed out / was cut off by a restart: **no automatic re-run** (tools may have acted already), apology only.
+- Apologies are written as a normal `turns.result` with `status='done'`, so the usual delivery path sends them. Brain reaps leftover `processing` turns at startup, before accepting new ones.
 
 ### Testing
 Run all offline tests before committing (Go gateway + brain scripts inside the brain image, no external network; DB tests use a throwaway PostgreSQL):

@@ -41,6 +41,7 @@ graph TD
     end
 
     subgraph "Cloud LLM (Optional)"
+        CHATGPT["ChatGPT (OpenAI)"]
         CLAUDE["Claude (Anthropic)"]
         GEMINI["Gemini (Google)"]
     end
@@ -51,6 +52,7 @@ graph TD
     BRAIN -- "網路搜尋" --> SEARXNG["SearXNG<br/>(自架、內網)"]
     BRAIN -- "終端機命令" --> SANDBOX["Sandbox<br/>(受限容器、內網)"]
     BRAIN -- "智慧路由" --> MLX
+    BRAIN -- "智慧路由" --> CHATGPT
     BRAIN -- "智慧路由" --> CLAUDE
     BRAIN -- "智慧路由" --> GEMINI
     CADDY -- "加密推送" --> EXT
@@ -62,7 +64,7 @@ graph TD
 2.  **層次化記憶系統 (Memory System)**:
     *   **短期記憶**: 存儲最近的對話上下文於 `conversations` 表。
     *   **長期記憶**: 透過 `pgvector` 與 `Embedding` 實現語意召回，自動摘要家人的偏好與重要瑣事。
-3.  **智慧模型路由 (ModelRouter)**: 內建原廠 SDK 適配器（Claude, Gemini, Local MLX），支援 Prompt/Context Caching 且具備自動模型升級策略 (Escalation Strategy)。
+3.  **智慧模型路由 (ModelRouter)**: 內建原廠 SDK 適配器（ChatGPT, Gemini, Claude, Local MLX），依 `brain/config/routing_config.json` 的順序自動換手（目前為 ChatGPT → Gemini → Claude），支援 Prompt/Context Caching 且具備自動模型升級策略 (Escalation Strategy)。
 4.  **靈魂與人格注入 (SoulLoader)**: 透過 `SOUL.md` 與資料庫動態載入，定義 AI 的人格與情緒模組，讓回應具備一致且獨特的人格特質。
 5.  **自適應壓力感應 (StressManager)**: Go Gateway 監控系統負載，動態調整處理策略 (Graceful Degradation 或 Model Escalation)。
 6.  **即時網路搜尋 (Web Search)**: 透過自架的 SearXNG（內網限定）查詢新聞、天氣、時事等即時資訊，避免模型憑舊知識臆測。
@@ -95,6 +97,15 @@ podman compose up -d --build
 ### 4. 驗證
 *   **Gateway**: `curl http://localhost:8086/health`
 *   **Brain**: `curl http://localhost:8000/health`
+
+## 測試與部署
+在 `omni-agent/` 目錄下執行：
+```bash
+scripts/test.sh               # 跑完所有離線測試
+scripts/check-drift.sh        # 唯讀比對：線上的資料庫結構與程式是否和 repo 一致
+scripts/deploy.sh <service>   # 測試、build、只重啟單一服務並核對版本
+```
+細節請參閱 [AGENT.md](omni-agent/AGENT.md) 的 Operations 章節。
 
 ## 開發與 phase 歷程
 詳細的開發歷程、測試結果與技術規格請參閱 `docs/` 資料夾下的 walkthrough 與 feature 文件。

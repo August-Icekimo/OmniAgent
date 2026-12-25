@@ -386,7 +386,7 @@ admin 幾乎不用對話、寫程式主力非 Codex，現階段影響小；**家
 ## Testing Notes
 
 - 環境：Debian node，`podman compose`（非 docker）；brain 重建 `podman compose build brain && podman compose up -d brain`。
-- 本 repo 無自動化測試 runner；手動 script 在 `omni-agent/`（`python test_router.py` 等）。
+- 離線測試用 `omni-agent/scripts/test.sh`（含 `test_router.py`）；要連外部服務的手動 script 在 repo 根目錄。
 - **chrysoberyl 離線是常態**，Task 1／3 直接在離線狀態下測即可；需要 local 上線對照時用 `/rapid-mlx` 指令。
 - LLM 層 smoke（不經 gateway）：把 smoke script `podman cp` 進 brain 容器，`podman exec -w /app omni-agent-brain-1 python /tmp/smoke.py GeminiClient`。
 - 觀察查詢（唯讀）：

@@ -11,7 +11,10 @@
 
 - Cindy 是服務全體家庭成員的 HomeLab AI 管家；核心架構為 Go Gateway、Python FastAPI + LangGraph Brain，以及 PostgreSQL + pgvector 單一資料層。
 - 人格由 [SOUL.md](omni-agent/SOUL.md) 定義，開發工作遵循 OpenSpec 與 WIP=1 規範。
-- 2026-12-23：根目錄的 README 對模型路由仍保留較早的描述。模型設定應查閱 [routing_config.json](omni-agent/brain/config/routing_config.json)，目前設定的 fallback 順序為 ChatGPT、Gemini、Claude。實際可用性需依運行環境確認。
+- 模型設定應查閱 [routing_config.json](omni-agent/brain/config/routing_config.json)，目前設定的 fallback 順序為 ChatGPT、Gemini、Claude。實際可用性需依運行環境確認。
+
+- 2026-12-25：測試、線上比對與部署已工具化（`omni-agent/scripts/` 的 `test.sh`、`check-drift.sh`、`deploy.sh`），用法見 [AGENT.md](omni-agent/AGENT.md) Operations。
+- 2026-12-25：處理失敗時一定要回覆使用者，但不自動重跑（動作可能已執行）。測試不能只看 `turns.status='done'` 判斷成功，道歉訊息也是 `done`。
 
 ## 開發脈絡（2026-12-23）
 
