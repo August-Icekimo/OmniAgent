@@ -103,7 +103,8 @@ def run_turn(messages, initiator='admin', kind='group'):
             messages=messages)))
     finally:
         main._execute_conversation, main._finish_turn = saved
-    assert statuses == ['done'], statuses  # 處理中出錯也會「沒恢復」，不能當成通過
+    # 處理中出錯也會「沒恢復」，不能當成通過
+    assert statuses == ['done'] and replies[0] != main.TURN_FAILED_REPLY, (statuses, replies)
     resumed = next((k for k in seen if k['confirmation_received']), None)
     return resumed, pool.pending is not None, replies[0]
 

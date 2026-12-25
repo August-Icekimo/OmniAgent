@@ -31,4 +31,5 @@ if [ -z "$ready" ]; then
     exit 1
 fi
 
-TEST_DATABASE_URL="postgres://test:test@$(podman port "$NAME" 5432/tcp)/omni_test?sslmode=disable" "$@"
+# TEST_PG_CONTAINER：給在容器裡跑的測試共用網路用（podman run --network container:...）
+TEST_PG_CONTAINER="$NAME" TEST_DATABASE_URL="postgres://test:test@$(podman port "$NAME" 5432/tcp)/omni_test?sslmode=disable" "$@"

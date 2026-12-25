@@ -202,7 +202,7 @@ class TurnRequest(BaseModel):
 
 
 # 一個 turn 在 brain 端的最長處理時間。逾時即視為卡死（多為不可取消的阻塞 op，
-# 如 Gemini 影片上傳的同步網路讀），標 failed 釋放佇列——否則 gateway 的 per-user
+# 如 Gemini 影片上傳的同步網路讀），以 TURN_FAILED_REPLY 收尾釋放佇列——否則 gateway 的 per-user
 # 序列化會讓該使用者(跨平台)後續所有訊息永久卡 pending。
 # 預設 600s：容得下 30 分鐘影片的下載＋轉檔＋Gemini 分析（skills/settings.py 的影片上限依此訂）。
 def _turn_processing_timeout() -> int:
@@ -220,37 +220,36 @@ def _turn_reap_interval() -> int:
     return int(os.getenv("TURN_REAP_INTERVAL", "120"))
 
 
-async def _reap_stale_turns(pool) -> int:
-    """把卡在 processing 過久的 turn 標 failed，並丟棄其訊息（status=failed）。
+# 處理失敗（例外、逾時、行程中途重啟）時回給使用者的話。寫成 status='done' 的 result，
+# 由 gateway 照一般回覆投遞；訊息跟著收尾、不釋回，所以毒訊息不會重組後再次卡死。
+# 不自動重跑：動作可能已經執行到一半，重跑會做兩次。
+TURN_FAILED_REPLY = "抱歉，我剛剛處理到一半出了狀況，沒能完成，麻煩再跟我說一次。"
 
-    丟棄而非釋回的理由：卡死多源於某則「毒訊息」(如壞影片) 觸發不可取消的阻塞；
-    釋回會被重新組裝、再次觸發同樣卡死 → 無限迴圈。標 failed 即解除 gateway 對
-    該使用者的 per-user 序列化封鎖，後續新訊息可正常開 turn。
+
+async def _reap_stale_turns(pool, stale_seconds: int | None = None) -> int:
+    """把卡在 processing 過久的 turn 以 TURN_FAILED_REPLY 收尾，解除 gateway 對該對話的封鎖。
+
+    stale_seconds=0 用在啟動時：這時還沒開始收 turn，所有 processing 都是上一個行程留下的。
     """
     if not pool:
         return 0
     rows = await pool.fetch(
         """
         UPDATE turns
-        SET status = 'failed', updated_at = NOW()
+        SET status = 'done', result = $2, commit_passed = true, updated_at = NOW()
         WHERE status = 'processing'
-          AND updated_at < NOW() - make_interval(secs => $1)
+          AND updated_at <= NOW() - make_interval(secs => $1)
         RETURNING id
         """,
-        _turn_stale_seconds(),
+        _turn_stale_seconds() if stale_seconds is None else stale_seconds, TURN_FAILED_REPLY,
     )
-    if not rows:
-        return 0
-    ids = [r["id"] for r in rows]
-    await pool.execute(
-        "UPDATE message_queue SET status = 'failed' WHERE turn_id = ANY($1::uuid[])", ids
-    )
-    logger.warning(f"Reaped {len(ids)} stale processing turn(s): {[str(i) for i in ids]}")
-    return len(ids)
+    if rows:
+        logger.warning(f"Reaped {len(rows)} stale processing turn(s): {[str(r['id']) for r in rows]}")
+    return len(rows)
 
 
 async def _stale_turn_reaper_loop(app: FastAPI):
-    """孤兒 turn 收割：啟動跑一次（回收行程重啟丟失的 in-flight turn），之後週期重跑。"""
+    """孤兒 turn 收割的週期防線（啟動時那次在 lifespan 裡先跑完）。"""
     interval = _turn_reap_interval()
     while True:
         try:
@@ -383,8 +382,12 @@ async def lifespan(app: FastAPI):
         _terminal_log_cleanup_loop(app)
     )
 
-    # 啟動孤兒 turn 收割（啟動先回收行程重啟丟失的 in-flight turn + 週期防線）
+    # 孤兒 turn 收割：開始收 turn 之前先回收上一個行程留下的，之後週期重跑
     if app.state.db_pool:
+        try:
+            await _reap_stale_turns(app.state.db_pool, stale_seconds=0)
+        except Exception as e:  # noqa: BLE001 — 收割失敗不可擋住啟動
+            logger.warning(f"Startup turn reap failed: {e}")
         app.state.stale_turn_reaper_task = asyncio.create_task(
             _stale_turn_reaper_loop(app)
         )
@@ -924,28 +927,12 @@ async def _finish_turn(pool, turn_id: str, result: str, *, status: str, options:
     )
 
 
-async def _fail_turn_drop_messages(pool, turn_id: str):
-    """逾時/卡死時收尾：turn 標 failed，並丟棄其訊息（不釋回，避免重組再次觸發卡死）。
-    僅在 turn 仍 processing 時生效，避免覆寫已正常收尾的 turn。"""
-    if not pool:
-        return
-    res = await pool.execute(
-        "UPDATE turns SET status = 'failed', updated_at = NOW() WHERE id = $1 AND status = 'processing'",
-        uuid.UUID(turn_id),
-    )
-    if res.split()[-1] == "0":  # asyncpg 回傳 "UPDATE N"
-        return  # 已被正常流程收尾，勿動其訊息
-    await pool.execute(
-        "UPDATE message_queue SET status = 'failed' WHERE turn_id = $1", uuid.UUID(turn_id)
-    )
-
-
 async def _process_turn(req: TurnRequest):
     """背景處理一個 turn，套用硬逾時保護。
 
     用 abandon-pattern（wait + timeout，逾時不 await 取消）而非 wait_for：若核心卡在
     不可取消的阻塞 op（如 Gemini 影片同步上傳），wait_for 會在等待取消完成時一起卡住。
-    這裡逾時即放生背景 task、直接標 turn failed 釋放佇列，確保不被同一個 op 拖死。
+    這裡逾時即放生背景 task、直接收尾 turn 釋放佇列，確保不被同一個 op 拖死。
     """
     pool = app.state.db_pool
     turn_id = req.turn_id
@@ -954,7 +941,7 @@ async def _process_turn(req: TurnRequest):
     if core not in done:
         core.cancel()  # best-effort；不 await，避免被不可取消的 op 拖住
         logger.error(f"turn processing timed out (turn={turn_id}) — failing to unblock queue")
-        await _fail_turn_drop_messages(pool, turn_id)
+        await _finish_turn(pool, turn_id, TURN_FAILED_REPLY, status="done")
 
 
 async def _process_turn_core(req: TurnRequest):
@@ -1001,6 +988,9 @@ async def _process_turn_core(req: TurnRequest):
 
         user_content = "\n".join(t for t in texts if t).strip()
         if not user_content and not attachment_model:
+            if any(m.message_type == "voice" for m in req.messages):  # 語音轉文字失敗
+                await _finish_turn(pool, turn_id, "我這邊聽不清楚這段語音，可以再說一次或打字告訴我嗎？", status="done")
+                return
             await _finish_turn(pool, turn_id, "", status="failed")
             return
 
@@ -1086,4 +1076,4 @@ async def _process_turn_core(req: TurnRequest):
     except Exception as e:
         logger.error(f"turn processing failed (turn={turn_id}): {e}")
         logger.error(traceback.format_exc())
-        await _finish_turn(pool, turn_id, "", status="failed")
+        await _finish_turn(pool, turn_id, TURN_FAILED_REPLY, status="done")
